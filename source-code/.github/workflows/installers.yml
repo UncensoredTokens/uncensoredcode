@@ -1,0 +1,125 @@
+name: Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  cli-windows:
+    runs-on: windows-latest
+    env:
+      AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+      AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+      AZURE_ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+      WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+      WINDOWS_SIGN_REQUIRED: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.AZURE_ARTIFACT_SIGNING_ENDPOINT != ''
+      - name: Install Artifact Signing CLI
+        if: env.AZURE_ARTIFACT_SIGNING_ENDPOINT != ''
+        run: cargo install artifact-signing-cli --locked
+      - name: Prepare Windows signing certificate
+        if: env.WINDOWS_CERTIFICATE_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "uncensoredcode-signing.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env.WINDOWS_CERTIFICATE_PFX_BASE64))
+          "WINDOWS_CERTIFICATE_PFX=$path" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - run: bun install --frozen-lockfile
+      - run: bun run package:cli:windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows-x64
+          path: builds/uncensoredcode-cli-*-windows-x64.zip
+
+  desktop-windows:
+    runs-on: windows-latest
+    env:
+      AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+      AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+      AZURE_ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+      WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+      WINDOWS_SIGN_REQUIRED: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Artifact Signing CLI
+        if: env.AZURE_ARTIFACT_SIGNING_ENDPOINT != ''
+        run: cargo install artifact-signing-cli --locked
+      - name: Prepare Windows signing certificate
+        if: env.WINDOWS_CERTIFICATE_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "uncensoredcode-signing.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env.WINDOWS_CERTIFICATE_PFX_BASE64))
+          "WINDOWS_CERTIFICATE_PFX=$path" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - run: bun install --frozen-lockfile
+      - run: bun run build:desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: builds/UncensoredCode_*-x64-setup.exe
+
+  cli-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run package:cli:linux
+      - run: bun run package:cli:linux-run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-linux-x64
+          path: |
+            builds/uncensoredcode-cli-*-linux-x64.tar.gz
+            builds/UncensoredCode-CLI-*-linux-x64.run
+
+  desktop-linux-run:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file patchelf \
+            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libappindicator3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: bun install --frozen-lockfile
+      - name: Build Linux desktop binary and sidecar
+        run: bun run --cwd apps/desktop tauri build --no-bundle
+      - name: Package self-extracting .run installer
+        run: bun run package:desktop:linux-run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-x64-run
+          path: builds/UncensoredCode-*-linux-x64.run

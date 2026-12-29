@@ -1,0 +1,26 @@
+{
+  "name": "@uncensoredcode/cli",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "uncensoredcode": "./src/index.ts",
+    "uc": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.9.19",
+    "@opentui/react": "^0.9.19",
+    "@uncensoredcode/client": "workspace:*",
+    "@uncensoredcode/protocol": "workspace:*",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,449 @@
+import { Database } from "bun:sqlite";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_THINKING_LEVEL,
+  PERMISSION_TOOL_NAMES,
+  isThinkingLevel,
+  PROVIDER_KINDS,
+  PROVIDER_PRESET_IDS,
+  type Checkpoint,
+  type CompactionRecord,
+  type Message,
+  type Mode,
+  type Plan,
+  type ProviderConfig,
+  type PermissionToolName,
+  type ProviderKind,
+  type ProviderPreset,
+  type SessionAccess,
+  type SessionQueueItem,
+  type SessionStatus,
+  type SubagentMessage,
+  type SubagentStatus,
+  type UncensoredCodeConfig,
+  type SwarmState,
+  type Usage,
+} from "@uncensoredcode/protocol";
+import { isRecord } from "@uncensoredcode/providers";
+import type { SecretStore, SessionRecord, SubagentRecord, UndoneRecord } from "./types";
+import { deepClone, normalizeUsage, nowIso } from "./util";
+
+export const SECRET_SERVICE = "com.uncensoredtokens.uncensoredcode";
+export const CONFIG_FILE = "config.json";
+export const PROVIDERS_FILE = "providers.json";
+export const SESSIONS_DB = "sessions.db";
+export const SECRETS_FILE = "secrets.json";
+
+export class FallbackSecretStore implements SecretStore {
+  private filePath: string;
+  private useFile = false;
+
+  constructor(filePath: string) {
+    this.filePath = filePath;
+  }
+
+  private readFile(): Record<string, string> {
+    try {
+      if (!existsSync(this.filePath)) return {};
+      const parsed: unknown = JSON.parse(readFileSync(this.filePath, "utf8"));
+      if (!isRecord(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string") out[key] = value;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  private writeFile(data: Record<string, string>): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    writeFileSync(this.filePath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      chmodSync(this.filePath, 0o600);
+    } catch {
+      void 0;
+    }
+  }
+
+  private bunSecrets(): typeof Bun.secrets | undefined {
+    const candidate = (Bun as { secrets?: typeof Bun.secrets }).secrets;
+    return candidate && typeof candidate.get === "function" && typeof candidate.set === "function"
+      ? candidate
+      : undefined;
+  }
+
+  async get(id: string): Promise<string | undefined> {
+    if (!this.useFile) {
+      const secrets = this.bunSecrets();
+      if (secrets) {
+        try {
+          const value = await secrets.get({ service: SECRET_SERVICE, name: id });
+          if (typeof value === "string" && value.length > 0) return value;
+          return undefined;
+        } catch {
+          this.useFile = true;
+        }
+      } else {
+        this.useFile = true;
+      }
+    }
+    const data = this.readFile();
+    const value = data[id];
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+  }
+
+  async set(id: string, value: string): Promise<void> {
+    if (!this.useFile) {
+      const secrets = this.bunSecrets();
+      if (secrets) {
+        try {
+          await secrets.set({ service: SECRET_SERVICE, name: id, value });
+          return;
+        } catch {
+          this.useFile = true;
+        }
+      } else {
+        this.useFile = true;
+      }
+    }
+    const data = this.readFile();
+    data[id] = value;
+    this.writeFile(data);
+  }
+
+  async delete(id: string): Promise<void> {
+    if (!this.useFile) {
+      const secrets = this.bunSecrets();
+      if (secrets) {
+        try {
+          await secrets.delete({ service: SECRET_SERVICE, name: id });
+        } catch {
+          this.useFile = true;
+        }
+      } else {
+        this.useFile = true;
+      }
+    }
+    const data = this.readFile();
+    if (id in data) {
+      delete data[id];
+      this.writeFile(data);
+    }
+  }
+}
+
+export function loadConfig(home: string): UncensoredCodeConfig {
+  const file = join(home, CONFIG_FILE);
+  const defaults = deepClone(DEFAULT_CONFIG);
+  if (!existsSync(file)) return defaults;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!isRecord(parsed)) return defaults;
+    const permissions = isRecord(parsed.permissions) ? parsed.permissions : {};
+    const compaction = isRecord(parsed.compaction) ? parsed.compaction : {};
+    const merged: UncensoredCodeConfig = {
+      version: 1,
+      theme: defaults.theme,
+      permissions: {
+        read: pickPermission(permissions.read, defaults.permissions.read),
+        glob: pickPermission(permissions.glob, defaults.permissions.glob),
+        grep: pickPermission(permissions.grep, defaults.permissions.grep),
+        web_search: pickPermission(permissions.web_search, defaults.permissions.web_search),
+        web_fetch: pickPermission(permissions.web_fetch, defaults.permissions.web_fetch),
+        write: pickPermission(permissions.write, defaults.permissions.write),
+        edit: pickPermission(permissions.edit, defaults.permissions.edit),
+        bash: pickPermission(permissions.bash, defaults.permissions.bash),
+      },
+      compaction: {
+        enabled: typeof compaction.enabled === "boolean" ? compaction.enabled : defaults.compaction.enabled,
+        threshold: clampNumber(compaction.threshold, 0.1, 0.98, defaults.compaction.threshold),
+        reservedOutputTokens: Math.round(clampNumber(compaction.reservedOutputTokens, 512, 200000, defaults.compaction.reservedOutputTokens)),
+      },
+      swarmConcurrency: Math.round(clampNumber(parsed.swarmConcurrency, 1, 8, defaults.swarmConcurrency)),
+    };
+    if (typeof parsed.defaultProviderId === "string" && parsed.defaultProviderId) merged.defaultProviderId = parsed.defaultProviderId;
+    if (typeof parsed.defaultModelId === "string" && parsed.defaultModelId) merged.defaultModelId = parsed.defaultModelId;
+    if (parsed.theme === "light" || parsed.theme === "dark") merged.theme = parsed.theme;
+    return merged;
+  } catch {
+    return defaults;
+  }
+}
+
+function pickPermission(value: unknown, fallback: "allow" | "ask" | "deny"): "allow" | "ask" | "deny" {
+  return value === "allow" || value === "ask" || value === "deny" ? value : fallback;
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function saveConfig(home: string, config: UncensoredCodeConfig): void {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`, "utf8");
+}
+
+export function parseProvidersFile(text: string): Omit<ProviderConfig, "apiKey">[] {
+  const payload: unknown = JSON.parse(text);
+  const list: unknown[] = Array.isArray(payload)
+    ? payload
+    : isRecord(payload) && Array.isArray(payload.providers)
+      ? payload.providers
+      : [];
+  const out: Omit<ProviderConfig, "apiKey">[] = [];
+  const seen = new Set<string>();
+  const now = nowIso();
+  for (const raw of list) {
+    if (!isRecord(raw)) continue;
+    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : undefined;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const kind: ProviderKind = (PROVIDER_KINDS as readonly string[]).includes(raw.kind as string)
+      ? (raw.kind as ProviderKind)
+      : "openai-compatible";
+    const preset: ProviderPreset = (PROVIDER_PRESET_IDS as readonly string[]).includes(raw.preset as string)
+      ? (raw.preset as ProviderPreset)
+      : kind === "mock"
+        ? "mock"
+        : kind === "uncensoredtokens"
+          ? "uncensoredtokens"
+          : "custom";
+    const baseUrl =
+      typeof raw.baseUrl === "string" && raw.baseUrl.trim()
+        ? raw.baseUrl.trim()
+        : kind === "mock"
+          ? "mock://demo"
+          : kind === "uncensoredtokens"
+            ? "https://uncensoredtokens.com/api/v1"
+            : "http://127.0.0.1:8000/v1";
+    const models = Array.isArray(raw.models)
+      ? raw.models.filter((model): model is string => typeof model === "string" && model.trim().length > 0).map((model) => model.trim())
+      : [];
+    const entry: Omit<ProviderConfig, "apiKey"> = {
+      id,
+      name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id,
+      kind,
+      preset,
+      baseUrl,
+      models: [...new Set(models)],
+      createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
+    };
+    if (typeof raw.accountLabel === "string" && raw.accountLabel.trim()) entry.accountLabel = raw.accountLabel.trim();
+    if (typeof raw.defaultModel === "string" && raw.defaultModel.trim()) entry.defaultModel = raw.defaultModel.trim();
+    out.push(entry);
+  }
+  return out;
+}
+
+export function writeProvidersFile(home: string, providers: ProviderConfig[]): void {
+  mkdirSync(home, { recursive: true });
+  const entries = providers.map((provider) => {
+    const copy: Record<string, unknown> = { ...provider };
+    delete copy.apiKey;
+    return copy;
+  });
+  writeFileSync(join(home, PROVIDERS_FILE), `${JSON.stringify(entries, null, 2)}\n`, "utf8");
+}
+
+function normalizeCheckpoint(raw: unknown): Checkpoint | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.beforeSha !== "string") return undefined;
+  const checkpoint: Checkpoint = {
+    id: raw.id,
+    label: typeof raw.label === "string" ? raw.label : "checkpoint",
+    beforeSha: raw.beforeSha,
+    messageIndex: typeof raw.messageIndex === "number" ? raw.messageIndex : 0,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso(),
+  };
+  if (typeof raw.runId === "string") checkpoint.runId = raw.runId;
+  if (typeof raw.afterSha === "string" && raw.afterSha) checkpoint.afterSha = raw.afterSha;
+  return checkpoint;
+}
+
+function normalizeUndone(raw: unknown): UndoneRecord | undefined {
+  if (!isRecord(raw)) return undefined;
+  const checkpoint = normalizeCheckpoint(raw.checkpoint);
+  if (!checkpoint || typeof raw.afterSha !== "string") return undefined;
+  return {
+    checkpoint,
+    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]) : [],
+    afterSha: raw.afterSha,
+    undoneAt: typeof raw.undoneAt === "string" ? raw.undoneAt : nowIso(),
+    compactedUpTo: typeof raw.compactedUpTo === "number" ? raw.compactedUpTo : 0,
+  };
+}
+
+const SUBAGENT_STATUSES: SubagentStatus[] = ["queued", "running", "waiting", "done", "failed", "cancelled"];
+
+function normalizeQueueItem(raw: unknown): SessionQueueItem | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.text !== "string") return undefined;
+  const status = raw.status === "sending" || raw.status === "sent" || raw.status === "failed" || raw.status === "cancelled" ? raw.status : "queued";
+  const interrupted = status === "sending";
+  const item: SessionQueueItem = {
+    id: raw.id,
+    text: raw.text,
+    mode: raw.mode === "plan" || raw.mode === "swarm" ? raw.mode : "build",
+    autoApprove: raw.autoApprove === true,
+    status: interrupted ? "failed" : status,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso(),
+  };
+  if (interrupted) {
+    item.error = "Interrupted when the daemon stopped.";
+    item.finishedAt = typeof raw.finishedAt === "string" ? raw.finishedAt : nowIso();
+  } else if (typeof raw.error === "string" && raw.error) item.error = raw.error;
+  if (typeof raw.runId === "string") item.runId = raw.runId;
+  if (typeof raw.startedAt === "string") item.startedAt = raw.startedAt;
+  if (typeof raw.sentAt === "string") item.sentAt = raw.sentAt;
+  if (typeof raw.finishedAt === "string") item.finishedAt = raw.finishedAt;
+  return item;
+}
+
+function normalizeSubagentMessage(raw: unknown): SubagentMessage | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
+  if (raw.role !== "assistant" && raw.role !== "tool") return undefined;
+  const message: SubagentMessage = {
+    id: raw.id,
+    role: raw.role,
+    content: typeof raw.content === "string" ? raw.content : "",
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso(),
+  };
+  if (typeof raw.reasoning === "string" && raw.reasoning) message.reasoning = raw.reasoning;
+  if (Array.isArray(raw.toolCalls)) message.toolCalls = raw.toolCalls as SubagentMessage["toolCalls"];
+  if (typeof raw.toolCallId === "string") message.toolCallId = raw.toolCallId;
+  if (typeof raw.toolName === "string") message.toolName = raw.toolName;
+  if (raw.isError === true) message.isError = true;
+  if (raw.interrupted === "cancelled" || raw.interrupted === "error") message.interrupted = raw.interrupted;
+  return message;
+}
+
+function normalizeSubagentRecord(raw: unknown): SubagentRecord | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.task !== "string") return undefined;
+  const status = SUBAGENT_STATUSES.includes(raw.status as SubagentStatus) ? (raw.status as SubagentStatus) : "failed";
+  const finalStatus = status === "running" || status === "queued" || status === "waiting" ? (status === "waiting" ? "failed" : "cancelled") : status;
+  const record: SubagentRecord = {
+    id: raw.id,
+    title: typeof raw.title === "string" && raw.title.trim() ? raw.title : "Subagent",
+    task: raw.task,
+    access: raw.access === "workspace" ? "workspace" : "research",
+    status: finalStatus,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso(),
+    messages: Array.isArray(raw.messages)
+      ? raw.messages.map(normalizeSubagentMessage).filter((item): item is SubagentMessage => item !== undefined)
+      : [],
+  };
+  const interrupted = raw.status === "running" || raw.status === "queued" || raw.status === "waiting";
+  if (interrupted) record.error = "Interrupted when the daemon stopped.";
+  else if (typeof raw.error === "string" && raw.error) record.error = raw.error;
+  if (!interrupted && typeof raw.activity === "string" && raw.activity) record.activity = raw.activity;
+  if (typeof raw.summary === "string") record.summary = raw.summary;
+  if (isRecord(raw.usage)) record.usage = normalizeUsage(raw.usage as unknown as Usage);
+  if (typeof raw.startedAt === "string") record.startedAt = raw.startedAt;
+  if (typeof raw.finishedAt === "string") record.finishedAt = raw.finishedAt;
+  else if (interrupted) record.finishedAt = nowIso();
+  return record;
+}
+
+export function normalizeSessionRecord(raw: unknown): SessionRecord | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (typeof raw.id !== "string" || typeof raw.workspace !== "string") return undefined;
+  const now = nowIso();
+  const mode: Mode = raw.mode === "plan" || raw.mode === "swarm" ? raw.mode : "build";
+  let status: SessionStatus = raw.status === "running" || raw.status === "waiting" || raw.status === "error" ? raw.status : "idle";
+  const plan = isRecord(raw.plan) ? (raw.plan as unknown as Plan) : undefined;
+  if (status === "running") status = "idle";
+  if (status === "waiting") status = "idle";
+  const access: SessionAccess = raw.access === "full" ? "full" : "ask";
+  const approvedTools = Array.isArray(raw.approvedTools)
+    ? [...new Set(raw.approvedTools.filter((tool): tool is PermissionToolName => typeof tool === "string" && (PERMISSION_TOOL_NAMES as readonly string[]).includes(tool)))]
+    : [];
+  const record: SessionRecord = {
+    id: raw.id,
+    title: typeof raw.title === "string" && raw.title ? raw.title : "New session",
+    workspace: raw.workspace,
+    mode,
+    status,
+    providerId: typeof raw.providerId === "string" ? raw.providerId : "",
+    modelId: typeof raw.modelId === "string" ? raw.modelId : "",
+    thinkingLevel: isThinkingLevel(raw.thinkingLevel) ? raw.thinkingLevel : DEFAULT_THINKING_LEVEL,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
+    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]) : [],
+    usage: normalizeUsage(isRecord(raw.usage) ? (raw.usage as unknown as Usage) : undefined),
+    contextTokens: typeof raw.contextTokens === "number" && Number.isFinite(raw.contextTokens) && raw.contextTokens > 0 ? Math.round(raw.contextTokens) : 0,
+    compactions: Array.isArray(raw.compactions) ? (raw.compactions as CompactionRecord[]) : [],
+    checkpoints: Array.isArray(raw.checkpoints)
+      ? raw.checkpoints.map(normalizeCheckpoint).filter((item): item is Checkpoint => item !== undefined)
+      : [],
+    pinnedFacts: Array.isArray(raw.pinnedFacts) ? raw.pinnedFacts.filter((fact): fact is string => typeof fact === "string") : [],
+    enabledSkills: Array.isArray(raw.enabledSkills) ? raw.enabledSkills.filter((skill): skill is string => typeof skill === "string") : [],
+    subagents: Array.isArray(raw.subagents)
+      ? raw.subagents.map(normalizeSubagentRecord).filter((item): item is SubagentRecord => item !== undefined)
+      : [],
+    queue: Array.isArray(raw.queue)
+      ? raw.queue.map(normalizeQueueItem).filter((item): item is SessionQueueItem => item !== undefined)
+      : [],
+    access,
+    approvedTools,
+    outsideDirectories: Array.isArray(raw.outsideDirectories)
+      ? [...new Set(raw.outsideDirectories.filter((item): item is string => typeof item === "string" && item.trim().length > 0))]
+      : [],
+    compactedUpTo: typeof raw.compactedUpTo === "number" ? raw.compactedUpTo : 0,
+    undone: Array.isArray(raw.undone)
+      ? raw.undone.map(normalizeUndone).filter((item): item is UndoneRecord => item !== undefined)
+      : [],
+  };
+  if (plan) record.plan = plan;
+  if (isRecord(raw.swarm)) record.swarm = raw.swarm as unknown as SwarmState;
+  if (typeof raw.lastError === "string" && raw.lastError) record.lastError = raw.lastError;
+  return record;
+}
+
+export class SessionStore {
+  private db: Database;
+
+  constructor(dbPath: string) {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    this.db = new Database(dbPath, { create: true });
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.db.exec(
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, workspace TEXT NOT NULL, data TEXT NOT NULL);",
+    );
+    this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+  }
+
+  loadAll(): SessionRecord[] {
+    const rows = this.db.query("SELECT data FROM sessions ORDER BY updated_at ASC").all() as Array<{ data: string }>;
+    const out: SessionRecord[] = [];
+    for (const row of rows) {
+      try {
+        const record = normalizeSessionRecord(JSON.parse(row.data));
+        if (record) out.push(record);
+      } catch {
+        void 0;
+      }
+    }
+    return out;
+  }
+
+  save(session: SessionRecord): void {
+    this.db
+      .query(
+        "INSERT INTO sessions (id, updated_at, workspace, data) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, workspace = excluded.workspace, data = excluded.data",
+      )
+      .run(session.id, session.updatedAt, session.workspace, JSON.stringify(session));
+  }
+
+  delete(id: string): void {
+    this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

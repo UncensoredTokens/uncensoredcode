@@ -1,0 +1,33 @@
+{
+  "name": "uncensoredcode",
+  "version": "1.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "bun run --filter '@uncensoredcode/*' typecheck && bun run --filter '@uncensoredcode/desktop' typecheck",
+    "test": "bun test",
+    "test:core": "bun test packages apps/daemon",
+    "build:gui": "bun run --cwd apps/desktop build",
+    "build:cli": "bun scripts/build-cli.ts",
+    "package:cli": "bun scripts/package-cli.ts",
+    "package:cli:windows": "bun scripts/package-cli.ts --platform windows --arch x64",
+    "package:cli:linux": "bun scripts/package-cli.ts --platform linux --arch x64",
+    "package:cli:linux-run": "bun scripts/package-linux-run.ts --arch x64",
+    "package:linux-run": "bun scripts/package-linux-run.ts --arch x64",
+    "package:desktop:linux-run": "bun scripts/package-desktop-linux-run.ts --arch x64",
+    "build:sidecar": "bun run --cwd apps/desktop build:sidecar",
+    "build:desktop": "bun run --cwd apps/desktop tauri:build",
+    "uncensoredcode": "bun apps/cli/src/index.ts",
+    "uc": "bun apps/cli/src/index.ts",
+    "daemon": "bun apps/daemon/src/index.ts",
+    "gui": "bun run --cwd apps/desktop dev"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^5.9.3"
+  }
+}

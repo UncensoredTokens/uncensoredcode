@@ -1,0 +1,22 @@
+{
+  "name": "@uncensoredcode/core",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "@uncensoredcode/protocol": "workspace:*",
+    "@uncensoredcode/providers": "workspace:*",
+    "linkedom": "^0.18.15"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^5.9.3"
+  }
+}

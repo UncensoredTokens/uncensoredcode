@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "UncensoredCode",
+  "version": "1.0.1",
+  "identifier": "com.uncensoredtokens.uncensoredcode",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run build:sidecar && bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "UncensoredCode",
+        "width": 1360,
+        "height": 880,
+        "minWidth": 1000,
+        "minHeight": 680,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost https://ipc.localhost; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "UncensoredCode - a free, open-source, no-telemetry coding agent by UncensoredTokens.com.",
+    "longDescription": "UncensoredCode is an open-source desktop and terminal coding agent by UncensoredTokens.com. It reads your repository, drafts plans, edits files with your approval, compacts long sessions and runs parallel swarms of workers on isolated branches.",
+    "copyright": "Copyright (c) 2026 UncensoredTokens.com",
+    "publisher": "UncensoredTokens.com",
+    "homepage": "https://uncensoredtokens.com",
+    "externalBin": ["binaries/uncensoredcode-daemon"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

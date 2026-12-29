@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the main UncensoredCode window. Application commands such as connection_info are invokable from the frontend; core:default covers the core Tauri APIs.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

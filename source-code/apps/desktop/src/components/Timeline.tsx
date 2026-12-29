@@ -1,0 +1,513 @@
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode, WheelEvent as ReactWheelEvent } from "react";
+import { ArrowDown, ChevronDown, ChevronUp, CircleAlert, Square } from "lucide-react";
+import { visibleSubagentsForTurn } from "@uncensoredcode/protocol";
+import type { ApprovalDecision, ApprovalRequest, Message, Plan, ProviderSummary, Session } from "@uncensoredcode/protocol";
+import type { ApprovalState, LiveRun } from "../hooks/useUncensoredCode";
+import { useMotionSetting } from "../hooks/useMotion";
+import { Mascot } from "./Mascot";
+import type { MascotState } from "./Mascot";
+import { ActivitySummary } from "./ActivitySummary";
+import type { ActivityTool } from "./ActivitySummary";
+import { AgentResponse } from "./AgentResponse";
+import { ApprovalCard } from "./ApprovalCard";
+import { EmptyState } from "./EmptyState";
+import { AssistantMessage, OrphanToolMessage, UserMessage } from "./MessageItem";
+import { PlanCard } from "./PlanCard";
+import { RunningSprite } from "./RunningSprite";
+import type { AgentTone } from "./RunningSprite";
+import { SubagentCards } from "./SubagentCards";
+import { SwarmBanner } from "./SwarmParts";
+import { ToolCard } from "./ToolCard";
+import { Spinner, cx } from "./ui";
+
+export interface TimelineProps {
+  session: Session | null;
+  optimistic: Message[];
+  live?: LiveRun;
+  loading: boolean;
+  selectedId: string | null;
+  approvals: ApprovalRequest[];
+  approvalStates: Record<string, ApprovalState>;
+  providers: ProviderSummary[];
+  workspace?: string;
+  modelLabel?: string;
+  /** "amber" in Plan mode, "blue" otherwise. */
+  tone: AgentTone;
+  onChooseWorkspace: () => void;
+  plan: Plan | null;
+  showReasoning: boolean;
+  toolsExpanded: boolean;
+  onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void;
+  onFullAccess: (approvalId: string) => void;
+  onOpenPlan: () => void;
+  onOpenSwarm: () => void;
+  onOpenAgents: () => void;
+  onCancelSubagent: (agentId: string) => void;
+  onOpenContext: () => void;
+  onOpenProviders: () => void;
+  canModifyMessages: boolean;
+  onEditMessage: (messageId: string, text: string) => Promise<boolean>;
+  onRetractMessage: (messageId: string) => Promise<boolean>;
+}
+
+interface StoppedTurnRange {
+  id: string;
+  start: number;
+  end: number;
+  tools: number;
+  edits: number;
+}
+
+function stoppedTurnsFor(messages: Message[]): StoppedTurnRange[] {
+  const turns = new Map<string, StoppedTurnRange>();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role !== "assistant" || message.interrupted !== "cancelled") continue;
+    let start = 0;
+    for (let cursor = index - 1; cursor >= 0; cursor--) {
+      if (messages[cursor].role === "user") {
+        start = cursor;
+        break;
+      }
+    }
+    let end = messages.length - 1;
+    for (let cursor = index + 1; cursor < messages.length; cursor++) {
+      if (messages[cursor].role === "user") {
+        end = cursor - 1;
+        break;
+      }
+    }
+    const key = `${start}:${end}`;
+    if (turns.has(key)) continue;
+    let tools = 0;
+    let edits = 0;
+    for (let cursor = start; cursor <= end; cursor++) {
+      for (const call of messages[cursor].toolCalls ?? []) {
+        tools += 1;
+        if (call.name === "edit" || call.name === "write") edits += 1;
+      }
+    }
+    turns.set(key, { id: message.id, start, end, tools, edits });
+  }
+  return [...turns.values()];
+}
+
+function StoppedRunBar({
+  turn,
+  collapsed,
+  onToggle,
+}: {
+  turn: StoppedTurnRange;
+  collapsed: boolean;
+  onToggle: (collapsed: boolean) => void;
+}) {
+  return (
+    <div className="stopped-run-bar" role="status">
+      <span className="stopped-run-mark">
+        <Square size={10} fill="currentColor" aria-hidden="true" />
+        Run stopped
+      </span>
+      <span className="stopped-run-meta">
+        {turn.tools} {turn.tools === 1 ? "tool" : "tools"} · {turn.edits} {turn.edits === 1 ? "edit" : "edits"}
+        {collapsed ? " · details hidden" : " · all tools and edits shown"}
+      </span>
+      <button type="button" className="stopped-run-toggle" onClick={() => onToggle(!collapsed)}>
+        {collapsed ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
+        {collapsed ? "Show everything" : "Hide details"}
+      </button>
+    </div>
+  );
+}
+
+export function Timeline({
+  session,
+  optimistic,
+  live,
+  loading,
+  selectedId,
+  approvals,
+  approvalStates,
+  providers,
+  workspace,
+  modelLabel,
+  tone,
+  onChooseWorkspace,
+  plan,
+  showReasoning,
+  toolsExpanded,
+  onApprovalDecision,
+  onFullAccess,
+  onOpenPlan,
+  onOpenSwarm,
+  onOpenAgents,
+  onCancelSubagent,
+  onOpenContext,
+  onOpenProviders,
+  canModifyMessages,
+  onEditMessage,
+  onRetractMessage,
+}: TimelineProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const prevSelectedRef = useRef<string | null>(selectedId);
+  const prevOptimisticRef = useRef(optimistic.length);
+  const [showJump, setShowJump] = useState(false);
+  const [newActivity, setNewActivity] = useState(false);
+  const [collapsedStops, setCollapsedStops] = useState<Set<string>>(() => new Set());
+  const motion = useMotionSetting();
+
+  const messages = useMemo(() => [...(session?.messages ?? []), ...optimistic], [session?.messages, optimistic]);
+  const stoppedTurns = useMemo(() => stoppedTurnsFor(messages), [messages]);
+  const stoppedByIndex = useMemo(() => {
+    const map = new Map<number, StoppedTurnRange>();
+    const ends = new Map<number, StoppedTurnRange>();
+    for (const turn of stoppedTurns) {
+      for (let index = turn.start; index <= turn.end; index++) map.set(index, turn);
+      ends.set(turn.end, turn);
+    }
+    return { map, ends };
+  }, [stoppedTurns]);
+  const setStopCollapsed = (id: string, collapsed: boolean) => {
+    setCollapsedStops((previous) => {
+      const next = new Set(previous);
+      if (collapsed) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+  // Anchor the current plan card at the point it was created.
+  const planAnchorIndex = useMemo(() => {
+    if (!plan) return -1;
+    const created = Date.parse(plan.createdAt);
+    if (!Number.isFinite(created)) return messages.length - 1;
+    let anchor = -1;
+    for (let index = 0; index < messages.length; index++) {
+      const stamp = Date.parse(messages[index].createdAt);
+      if (Number.isFinite(stamp) && stamp <= created) anchor = index;
+    }
+    return anchor;
+  }, [plan?.createdAt, messages]);
+
+  const { toolResults, referencedToolIds } = useMemo(() => {
+    const results = new Map<string, Message>();
+    const referenced = new Set<string>();
+    for (const message of session?.messages ?? []) {
+      if (message.role === "tool" && message.toolCallId) results.set(message.toolCallId, message);
+      if (message.toolCalls) {
+        for (const call of message.toolCalls) referenced.add(call.id);
+      }
+    }
+    return { toolResults: results, referencedToolIds: referenced };
+  }, [session?.messages]);
+
+  const knownToolIds = useMemo(() => {
+    const ids = new Set<string>(referencedToolIds);
+    for (const message of session?.messages ?? []) {
+      if (message.role === "tool" && message.toolCallId) ids.add(message.toolCallId);
+    }
+    return ids;
+  }, [referencedToolIds, session?.messages]);
+
+  const liveTools = (live?.tools ?? []).filter((tool) => !knownToolIds.has(tool.id));
+  const approvalsForSession = approvals.filter((item) => item.sessionId === selectedId);
+  const pendingApprovals = approvalsForSession.filter((item) => !approvalStates[item.id]?.resolved);
+  const hasLiveContent = Boolean(live && (live.content || live.reasoning || liveTools.length > 0 || live.compacting || pendingApprovals.length > 0 || live.tools.length > 0));
+  const showLiveBlock = Boolean(live && (hasLiveContent || live.messageId || live.mode === "swarm" || live.runId));
+  const visibleSubagents = useMemo(() => visibleSubagentsForTurn(session?.subagents ?? [], messages), [session?.subagents, messages]);
+  const hasConversation = messages.length > 0 || showLiveBlock || Boolean(plan) || Boolean(session?.swarm) || visibleSubagents.length > 0 || approvalsForSession.length > 0;
+
+  const liveMascotState: MascotState = live?.compacting
+    ? "compacting"
+    : pendingApprovals.length > 0
+      ? "waiting"
+      : live?.mode === "swarm"
+        ? "swarming"
+        : live && live.tools.some((tool) => tool.status === "running")
+          ? "running"
+          : live && live.content
+            ? "editing"
+            : live && live.reasoning
+              ? "reading"
+              : live && live.mode === "plan"
+                ? "planning"
+                : "thinking";
+
+  const swarmOwnsError = Boolean(session?.swarm && (session.swarm.error || session.swarm.status === "failed" || session.swarm.status === "cancelled"));
+  const liveActivity: ActivityTool[] = liveTools.map((tool) => ({
+    id: tool.id,
+    name: tool.name,
+    arguments: tool.arguments,
+    result: tool.result,
+    isError: tool.isError,
+    status: tool.status,
+    summary: tool.summary,
+  }));
+  // Every tool call shows up as a live card while the run is still working.
+  // Use live.tools directly: a just-finished assistant tool call is already in
+  // session.messages (so liveActivity filters it out), but its live card should
+  // stay visible until the run actually finishes.
+  const liveToolItems = live?.tools ?? [];
+  const liveSummaryLabel = live?.compacting
+    ? "Compacting the context…"
+    : pendingApprovals.length > 0
+      ? "Waiting for your approval…"
+      : live?.content
+        ? "Writing response…"
+        : live?.mode === "swarm"
+          ? "Coordinating the swarm…"
+          : live?.mode === "plan"
+            ? "Drafting the plan…"
+            : "Thinking…";
+
+  const version = [
+    selectedId ?? "none",
+    messages.length,
+    messages[messages.length - 1]?.id ?? "",
+    messages[messages.length - 1]?.content.length ?? 0,
+    live?.content.length ?? 0,
+    live?.reasoning.length ?? 0,
+    liveTools.map((tool) => `${tool.id}:${tool.status}:${tool.result?.length ?? 0}`).join(","),
+    approvalsForSession.length,
+    approvalsForSession.map((item) => `${item.id}:${approvalStates[item.id]?.resolved ? "r" : "p"}`).join(","),
+    plan?.updatedAt ?? "",
+    session?.swarm?.status ?? "",
+    session?.swarm?.workers.map((worker) => worker.status).join(","),
+    loading ? "loading" : "ready",
+    session?.lastError ?? "",
+    showReasoning ? "r1" : "r0",
+  ].join("|");
+
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    const nearBottom = distance < 96;
+    stickRef.current = nearBottom;
+    if (nearBottom) {
+      setShowJump(false);
+      setNewActivity(false);
+    }
+  }, []);
+
+  // Stop following the moment the user wheels upward, before the next streamed
+  // update can re-pin the timeline to the bottom.
+  const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0 && stickRef.current) {
+      stickRef.current = false;
+      setShowJump(true);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    if (!hasConversation) {
+      element.scrollTop = 0;
+      return;
+    }
+    if (prevSelectedRef.current !== selectedId) {
+      prevSelectedRef.current = selectedId;
+      stickRef.current = true;
+      setShowJump(false);
+      setNewActivity(false);
+    }
+    if (optimistic.length > prevOptimisticRef.current) {
+      stickRef.current = true;
+      setShowJump(false);
+      setNewActivity(false);
+    }
+    prevOptimisticRef.current = optimistic.length;
+    if (stickRef.current) {
+      element.scrollTop = element.scrollHeight;
+    } else {
+      setShowJump(true);
+      setNewActivity(true);
+    }
+  }, [version, optimistic.length, selectedId, hasConversation]);
+
+  const jumpToLatest = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    stickRef.current = true;
+    setShowJump(false);
+    setNewActivity(false);
+    element.scrollTo({ top: element.scrollHeight, behavior: motion === "full" ? "smooth" : "auto" });
+  };
+
+  if (loading && !session) {
+    return (
+      <div className="timeline timeline-center">
+        <div className="session-loading">
+          <Mascot state="thinking" size="lg" grain={0.3} />
+          <div className="session-loading-title">Opening the UncensoredCode doors…</div>
+          <div className="session-loading-sub">Loading messages, plan and checkpoints.</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasConversation && !loading) {
+    return (
+      <div className="timeline timeline-empty" ref={scrollRef}>
+        <EmptyState
+          hasSession={Boolean(session)}
+          providers={providers}
+          workspace={workspace}
+          onChooseWorkspace={onChooseWorkspace}
+          onOpenProviders={onOpenProviders}
+        />
+      </div>
+    );
+  }
+
+  const sessionRunning = session?.status === "running" || session?.status === "waiting";
+  const planCardNode = plan ? <PlanCard plan={plan} onOpenPlan={onOpenPlan} onOpenContext={onOpenContext} /> : null;
+
+  return (
+    <div className="timeline-shell">
+      <div className="timeline" ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel} aria-live="polite">
+        <div className="timeline-inner">
+          {messages.map((message, index) => {
+            let node: ReactNode = null;
+            if (message.role === "user") {
+              node = (
+                <UserMessage
+                  message={message}
+                  canModify={canModifyMessages}
+                  onEdit={onEditMessage}
+                  onRetract={onRetractMessage}
+                />
+              );
+            } else if (message.role === "tool") {
+              if (!(message.toolCallId && referencedToolIds.has(message.toolCallId))) {
+                node = <OrphanToolMessage message={message} toolsExpanded={toolsExpanded} />;
+              }
+            } else {
+              const empty =
+                !message.content?.trim() &&
+                !(showReasoning && message.reasoning?.trim()) &&
+                !(message.toolCalls && message.toolCalls.length > 0) &&
+                !message.interrupted;
+              if (!empty) {
+                const isLast = index === messages.length - 1;
+                const stoppedTurn = stoppedByIndex.map.get(index);
+                node = (
+                  <AssistantMessage
+                    message={message}
+                    toolResults={toolResults}
+                    sessionRunning={sessionRunning && isLast && !live}
+                    showReasoning={showReasoning}
+                    toolsExpanded={toolsExpanded}
+                    revealAll={stoppedTurn ? !collapsedStops.has(stoppedTurn.id) : false}
+                  />
+                );
+              }
+            }
+            const stoppedEnd = stoppedByIndex.ends.get(index);
+            return (
+              <Fragment key={message.id}>
+                {node}
+                {index === planAnchorIndex ? planCardNode : null}
+                {stoppedEnd ? (
+                  <StoppedRunBar
+                    turn={stoppedEnd}
+                    collapsed={collapsedStops.has(stoppedEnd.id)}
+                    onToggle={(collapsed) => setStopCollapsed(stoppedEnd.id, collapsed)}
+                  />
+                ) : null}
+              </Fragment>
+            );
+          })}
+
+          {planCardNode && planAnchorIndex < 0 ? planCardNode : null}
+
+          {showLiveBlock && live && (
+            <article className="msg msg-assistant msg-live" aria-label="UncensoredCode is working">
+              <div className={cx("msg-avatar", "live-avatar", `state-${liveMascotState}`)}>
+                <Mascot state={liveMascotState} size={34} grain={0.45} tone={tone} decorative />
+              </div>
+              <div className="msg-main">
+                <div className="live-head">
+                  <ActivitySummary
+                    tools={liveActivity}
+                    live
+                    liveLabel={liveSummaryLabel}
+                    reasoning={live.reasoning || undefined}
+                    showReasoning={showReasoning}
+                    defaultExpanded={false}
+                  />
+                  <RunningSprite active tone={tone} />
+                </div>
+                {liveToolItems.length > 0 && (
+                  <div className="live-tools" aria-label="Live tool activity">
+                    {liveToolItems.map((tool) => {
+                      const fileTool = tool.name === "edit" || tool.name === "write";
+                      return (
+                        <div key={tool.id} className={cx("live-tool", fileTool && "is-file")}>
+                          <ToolCard
+                            name={tool.name}
+                            rawArgs={tool.arguments}
+                            rawResult={tool.result}
+                            isError={tool.isError}
+                            status={tool.status}
+                            summaryOverride={tool.summary}
+                            defaultExpanded={fileTool}
+                            live
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {live.content && <AgentResponse content={live.content} streaming />}
+              </div>
+            </article>
+          )}
+
+          {session?.swarm && <SwarmBanner swarm={session.swarm} onOpenSwarm={onOpenSwarm} />}
+
+          <SubagentCards subagents={visibleSubagents} tone={tone} onOpenAgents={onOpenAgents} onCancel={onCancelSubagent} />
+
+          {session && session.status === "error" && session.lastError && !live && !swarmOwnsError && (
+            <div className="run-error" role="alert">
+              <span className="run-error-icon">
+                <CircleAlert size={17} aria-hidden="true" />
+              </span>
+              <div>
+                <div className="run-error-title">The last run stopped with an error</div>
+                <div className="run-error-text">{session.lastError}</div>
+              </div>
+            </div>
+          )}
+
+          {approvalsForSession.map((approval) => (
+            <ApprovalCard
+              key={approval.id}
+              approval={approval}
+              state={approvalStates[approval.id] ?? {}}
+              modelLabel={modelLabel}
+              workspace={workspace}
+              onDecision={onApprovalDecision}
+              onFullAccess={onFullAccess}
+            />
+          ))}
+
+          {!live && sessionRunning && (
+            <div className="reconnect-hint">
+              <Spinner size={13} /> UncensoredCode is still working on this session — live updates will appear here.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {showJump && (
+        <button type="button" className={cx("jump-latest", newActivity && sessionRunning && "has-new")} onClick={jumpToLatest}>
+          <ArrowDown size={14} aria-hidden="true" /> {newActivity && sessionRunning ? "New activity — Jump to latest" : "Jump to latest"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default Timeline;
