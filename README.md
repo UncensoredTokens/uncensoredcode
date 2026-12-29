@@ -1,7 +1,16 @@
-# UncensoredCode
+<p align="center">
+  <img src="assets/banner.png" alt="UncensoredCode — blue grain spirit mascot" width="760" />
+</p>
 
-**A free, open-source, zero-telemetry coding agent for your terminal and desktop.**
-Built by [UncensoredTokens.com](https://uncensoredtokens.com) · Licensed under [Apache-2.0](LICENSE) · **Current release: v1.0.1 (Stable)**
+<h1 align="center">
+  <img src="assets/logo.png" alt="UncensoredCode logo" width="36" align="absmiddle" />
+  UncensoredCode
+</h1>
+
+<p align="center">
+  <strong>A free, open-source, zero-telemetry coding agent for your terminal and desktop.</strong><br/>
+  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.1 (Stable)</strong>
+</p>
 
 > **One engine. Two first-class clients. 35+ model providers. Zero telemetry.**
 
@@ -25,6 +34,7 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 ```text
 ├── README.md              # You are here
 ├── LICENSE                # Apache-2.0 license
+├── assets/                # Blue mascot logo (PNG/SVG) and social preview banner
 ├── source-code/           # Complete monorepo source (Bun + TypeScript + Tauri 2)
 └── Releases (v1.0.1)      # Prebuilt CLI & Desktop installers attached as release assets
 ```
