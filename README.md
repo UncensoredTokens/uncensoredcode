@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>A free, open-source, zero-telemetry coding agent for your terminal and desktop.</strong><br/>
-  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.1 (Stable)</strong>
+  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.2 (Stable)</strong>
 </p>
 
 > **One engine. Two first-class clients. 35+ model providers. Zero telemetry.**
@@ -25,7 +25,7 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 - **Built like a real developer tool, not an AI demo** — calm, high-contrast **UncensoredTokens Light** default theme (`#F5F6F8` / `#FFFFFF` / `#3B57C6`) with instant **`/theme`** switching to **UncensoredTokens Dark** (`#0A0B0E` / `#101216` / `#5570D2`), crisp typography (`Inter` + `JetBrains Mono`), clean user-vs-AI separation, and zero visual clutter.
 - **No hidden terminals or noisy UI** — headless daemon spawns every `git` and shell command with `windowsHide: true`, and collapsible tool logs / plan risks keep long sessions readable.
 - **Actually safe to run on real repositories** — shadow Git checkpoints let you **Undo / Redo** every run even in non-git folders, explicit **Ask / Full Access** permissions guard file edits and shell commands, outside-workspace access asks once per folder, and `web_fetch` blocks localhost/private networks.
-- **Tested and hardened** — verified across **375 passing automated tests (5,056 assertions)** covering provider streaming, agent loops, approvals, compaction, checkpoints, subagents, queues, swarms, daemon auth/SSE, and TUI rendering.
+- **Tested and hardened** — verified across **380 passing automated tests (5,080+ assertions)** covering provider streaming, agent loops, approvals, compaction, checkpoints, subagents, queues, swarms, daemon auth/SSE, and TUI rendering.
 
 ---
 
@@ -36,23 +36,23 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 ├── LICENSE                # Apache-2.0 license
 ├── assets/                # Blue mascot logo (PNG/SVG) and social preview banner
 ├── source-code/           # Complete monorepo source (Bun + TypeScript + Tauri 2)
-└── Releases (v1.0.1)      # Prebuilt CLI & Desktop installers attached as release assets
+└── Releases (v1.0.2)      # Prebuilt CLI & Desktop installers attached as release assets
 ```
 
 ---
 
-## Download & Install (Stable v1.0.1)
+## Download & Install (Stable v1.0.2)
 
-Prebuilt releases are attached to the [**v1.0.1 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.1). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
+Prebuilt releases are attached to the [**v1.0.2 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.2). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows Desktop** | [`UncensoredCode_1.0.1_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.1/UncensoredCode_1.0.1_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
-| **Windows CLI** | [`uncensoredcode-cli-v1.0.1-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.1/uncensoredcode-cli-v1.0.1-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
-| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.1-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.1/uncensoredcode-cli-v1.0.1-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
-| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.1-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.1/UncensoredCode-CLI-1.0.1-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.1-linux-x64.run` (supports `--dir`) |
+| **Windows Desktop** | [`UncensoredCode_1.0.2_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode_1.0.2_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
+| **Windows CLI** | [`uncensoredcode-cli-v1.0.2-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
+| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.2-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
+| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.2-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode-CLI-1.0.2-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.2-linux-x64.run` (supports `--dir`) |
 
-> **Note:** Local Windows installers in v1.0.1 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
+> **Note:** Local Windows installers in v1.0.2 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
 
 ---
 

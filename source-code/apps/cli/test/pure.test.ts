@@ -296,6 +296,7 @@ describe("slash commands", () => {
       "reasoning",
       "details",
       "theme",
+      "update",
       "help",
       "quit",
     ]);

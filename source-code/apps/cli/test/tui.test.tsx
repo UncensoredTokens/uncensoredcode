@@ -252,7 +252,7 @@ describe("TUI smoke tests", () => {
 
     await tui.type("/");
     const menu = await tui.waitForText("/connect");
-    expect(menu).toContain("Commands · 27 commands");
+    expect(menu).toContain("Commands · 28 commands");
     expect(menu).toContain("/connect");
     expect(menu).toContain("/model");
     expect(menu).toContain("/new");

@@ -6,6 +6,7 @@ import { doctorCommand, modelsCommand, providersCommand, sessionsCommand } from 
 import { RUN_HELP, runCommand } from "./commands/run.ts";
 import { SERVE_HELP, serveCommand } from "./commands/serve.ts";
 import { compactCommand, redoCommand, undoCommand } from "./commands/session-ops.ts";
+import { UPDATE_HELP, updateCommand } from "./commands/update.ts";
 import { launchTui } from "./tui/launch.tsx";
 
 export const HELP_TEXT = `uncensoredcode — a terminal coding agent with a little grain spirit
@@ -20,6 +21,7 @@ Usage:
   uncensoredcode compact [--session id]          Compact a session's conversation context
   uncensoredcode undo | redo [--session id]      Undo or redo workspace changes
   uncensoredcode doctor                          Check daemon, home, config, providers and sessions
+  uncensoredcode update [--check]                Check for or install a newer UncensoredCode release
   uncensoredcode help | --help | --version       Show this help or the version
 
 TUI (uncensoredcode / uncensoredcode tui):
@@ -113,6 +115,10 @@ async function main(argv: string[]): Promise<number> {
         process.stdout.write(TUI_HELP);
         return 0;
       }
+      if (rest[0] === "update") {
+        process.stdout.write(UPDATE_HELP);
+        return 0;
+      }
       process.stdout.write(HELP_TEXT);
       return 0;
     }
@@ -141,6 +147,8 @@ async function main(argv: string[]): Promise<number> {
       return await redoCommand(rest);
     case "doctor":
       return await doctorCommand(rest);
+    case "update":
+      return await updateCommand(rest);
     default:
       process.stderr.write(`uncensoredcode: unknown command "${command}". Run \`uncensoredcode help\` to see what UncensoredCode can do.\n`);
       return 1;

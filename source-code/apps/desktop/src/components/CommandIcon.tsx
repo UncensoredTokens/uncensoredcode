@@ -7,6 +7,7 @@ import {
   Check,
   ClipboardList,
   Contrast,
+  Download,
   Hammer,
   Info,
   MessagesSquare,
@@ -53,6 +54,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   details: Wrench,
   theme: Contrast,
   animations: Sparkles,
+  update: Download,
   help: Info,
 };
 

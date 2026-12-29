@@ -1086,6 +1086,16 @@ describe("lifecycle", () => {
       expect(health.status).toBe(200);
       const body: any = await health.json();
       expect(body.home).toBe(path.resolve(home));
+      const unauthUpdate = await fetch(`${handle.baseUrl}/v1/update/check`);
+      expect(unauthUpdate.status).toBe(401);
+      const authUpdate = await fetch(`${handle.baseUrl}/v1/update/check`, {
+        headers: { Authorization: "Bearer external-token" },
+      });
+      expect(authUpdate.status).toBe(200);
+      const updateBody: any = await authUpdate.json();
+      expect(typeof updateBody.currentVersion).toBe("string");
+      expect(typeof updateBody.available).toBe("boolean");
+      expect(Array.isArray(updateBody.assets)).toBe(true);
       await handle.close();
       await handle.close();
       expect(engine.getConfig().home).toBe(path.resolve(home));

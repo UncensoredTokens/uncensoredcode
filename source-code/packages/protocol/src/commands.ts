@@ -262,6 +262,15 @@ export const UNCENSOREDCODE_COMMANDS: UncensoredCodeCommandSpec[] = [
     clients: ["gui"],
   },
   {
+    name: "update",
+    aliases: ["upgrade", "check-update"],
+    args: "[check]",
+    summary: "Check for a newer UncensoredCode release and open update options",
+    category: "help",
+    takesArgs: true,
+    clients: ["gui", "tui"],
+  },
+  {
     name: "help",
     aliases: ["?"],
     summary: "Show commands, shortcuts, and tips",

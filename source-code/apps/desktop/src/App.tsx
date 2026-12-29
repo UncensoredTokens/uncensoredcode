@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collectResearchSources, isThinkingLevel, PROVIDER_PRESETS } from "@uncensoredcode/protocol";
-import type { ProviderPreset, ProviderSummary, SessionAccess, ThinkingSupport, UncensoredCodeCommandSpec } from "@uncensoredcode/protocol";
+import type { ProviderPreset, ProviderSummary, SessionAccess, ThinkingSupport, UncensoredCodeCommandSpec, UpdateCheckResponse } from "@uncensoredcode/protocol";
 import { AgentsDialog } from "./components/AgentsDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import type { PaletteMode } from "./components/CommandPalette";
@@ -23,6 +23,7 @@ import { SkillsDialog } from "./components/SkillsDialog";
 import { Timeline } from "./components/Timeline";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
+import { UpdateModal } from "./components/UpdateModal";
 import { WaitingScreen } from "./components/WaitingScreen";
 import { useMediaQuery, readChoice, readFlag, writeChoice, writeFlag } from "./hooks/useMediaQuery";
 import { MotionContext, readStoredMotion, resolveMotion, storeMotion } from "./hooks/useMotion";
@@ -102,6 +103,8 @@ export default function App() {
   const [skillsCreating, setSkillsCreating] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [updateModal, setUpdateModal] = useState<UpdateCheckResponse | null>(null);
+  const updateCheckedRef = useRef(false);
   const [folderPicker, setFolderPicker] = useState<{ initialPath?: string } | null>(null);
   const [sessionDelete, setSessionDelete] = useState<{ query: string } | null>(null);
   const [providerDialog, setProviderDialog] = useState<{ provider: ProviderSummary | null; preset: ProviderPreset | null } | null>(null);
@@ -288,6 +291,50 @@ export default function App() {
     setPermissionsOpen(false);
     setProviderDialog({ provider, preset: null });
   }, []);
+
+  const handleCheckUpdate = useCallback(
+    async (force = true) => {
+      const client = uncensoredcode.client;
+      if (!client) return;
+      try {
+        const result = await client.checkForUpdate(force);
+        if (result.available) {
+          setUpdateModal(result);
+        } else if (force) {
+          if (result.error) {
+            uncensoredcode.pushToast("info", "No update found", result.error);
+          } else {
+            uncensoredcode.pushToast("success", `Up to date (v${result.currentVersion})`, "You have the latest UncensoredCode release.");
+          }
+        }
+      } catch (err) {
+        if (force) {
+          uncensoredcode.pushToast("warning", "Update check failed", err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [uncensoredcode],
+  );
+
+  useEffect(() => {
+    const client = uncensoredcode.client;
+    if (!client || !state.health || updateCheckedRef.current) return;
+    updateCheckedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void client.checkForUpdate(false).then((result) => {
+        if (!result.available || !result.latestVersion) return;
+        let dismissed = "";
+        try {
+          dismissed = localStorage.getItem("uncensoredcode.dismissedUpdate") ?? "";
+        } catch {
+          void 0;
+        }
+        if (dismissed === result.latestVersion) return;
+        uncensoredcode.pushToast("info", `Update available: v${result.latestVersion}`, "Run /update to view release notes and download.");
+      }).catch(() => undefined);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [state.health, uncensoredcode]);
 
   const handleOpenSettings = useCallback((tab?: SettingsTab) => {
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
@@ -752,6 +799,9 @@ export default function App() {
           );
           return true;
         }
+        case "update":
+          void handleCheckUpdate(true);
+          return true;
         case "help":
           setPalette({ open: true, mode: "help" });
           return true;
@@ -762,6 +812,7 @@ export default function App() {
     [
       busy,
       handleAddProvider,
+      handleCheckUpdate,
       handleNewChat,
       handleOpenSettings,
       isNarrow,
@@ -1193,6 +1244,10 @@ export default function App() {
             motionPref={motionPref}
             onMotionPrefChange={setMotionPref}
             onUpdateConfig={uncensoredcode.updateConfig}
+            onCheckUpdate={() => {
+              setSettingsOpen(false);
+              void handleCheckUpdate(true);
+            }}
             client={uncensoredcode.client}
             onRefreshProviders={uncensoredcode.refreshProviders}
             onEditProvider={handleEditProvider}
@@ -1214,6 +1269,19 @@ export default function App() {
             onToast={toastBridge}
           />
         )}
+
+        <UpdateModal
+          open={Boolean(updateModal)}
+          update={updateModal}
+          onClose={() => setUpdateModal(null)}
+          onDismiss={(version) => {
+            try {
+              localStorage.setItem("uncensoredcode.dismissedUpdate", version);
+            } catch {
+              void 0;
+            }
+          }}
+        />
 
         <CommandPalette
           open={palette.open}

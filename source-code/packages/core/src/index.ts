@@ -51,3 +51,4 @@ export {
 } from "./prompt";
 export { buildSwarmSummary, normalizeSwarmTasks, parseSwarmPlan, topologicalOrder } from "./swarm";
 export { buildSkillsPrompt, createSkillRecord, createSkillRecordFromContent, listSkillRecords, loadEnabledSkills, skillRoots, skillSlug, type SkillRecord } from "./skills";
+export { checkForUpdate, compareVersions, resetUpdateCheckCache, type CheckForUpdateOptions } from "./update";

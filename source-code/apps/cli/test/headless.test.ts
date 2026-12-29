@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Plan, UncensoredCodeEvent, SwarmState } from "@uncensoredcode/protocol";
+import { UNCENSOREDCODE_VERSION, type Plan, type UncensoredCodeEvent, type SwarmState } from "@uncensoredcode/protocol";
 import { startFakeCliDaemon, type FakeCliDaemon, type FakeDaemonHandlers } from "./fake-daemon.ts";
 
 const CLI_ENTRY = path.resolve(import.meta.dir, "..", "src", "index.ts");
@@ -121,7 +121,7 @@ describe("uncensoredcode help and version", () => {
 
     const version = await runCli(["--version"]);
     expect(version.code).toBe(0);
-    expect(version.stdout.trim()).toBe("uncensoredcode 1.0.1");
+    expect(version.stdout.trim()).toBe(`uncensoredcode ${UNCENSOREDCODE_VERSION}`);
 
     const unknown = await runCli(["frobnicate"]);
     expect(unknown.code).toBe(1);

@@ -62,6 +62,7 @@ export interface SettingsProps {
   motionPref: MotionSetting;
   onMotionPrefChange: (pref: MotionSetting) => void;
   onUpdateConfig: (patch: ConfigPatch) => Promise<UncensoredCodeConfig | null>;
+  onCheckUpdate?: () => void;
   client: UncensoredCodeClient | null;
   onRefreshProviders: () => Promise<void> | void;
   onEditProvider: (provider: ProviderSummary) => void;
@@ -154,6 +155,7 @@ export function Settings({
   motionPref,
   onMotionPrefChange,
   onUpdateConfig,
+  onCheckUpdate,
   client,
   onRefreshProviders,
   onEditProvider,
@@ -345,6 +347,16 @@ export function Settings({
                 <a className="settings-about-link" href="https://uncensoredtokens.com" target="_blank" rel="noreferrer noopener">
                   Made by UncensoredTokens
                 </a>
+                {onCheckUpdate && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    style={{ marginTop: 6, paddingLeft: 0, justifyContent: "flex-start" }}
+                    onClick={onCheckUpdate}
+                  >
+                    Check for updates
+                  </button>
+                )}
               </div>
             </div>
           </nav>

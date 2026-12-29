@@ -464,6 +464,10 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
             setThemeModeState(savedTheme);
           }
         }
+        void client.checkForUpdate({ force: false }).then((result) => {
+          if (!mountedRef.current || !result.available || !result.latestVersion) return;
+          pushNotice("info", `Update available: v${result.latestVersion} · run /update to upgrade.`);
+        }).catch(() => undefined);
         if (providersResult) {
           setProviders(providersResult.providers);
           if (providersResult.presets.length > 0) setPresets(providersResult.presets);
@@ -1498,6 +1502,27 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           "success",
           `Theme set to UncensoredTokens ${next === "dark" ? "Dark" : "Light"} (${next})${configNote}.`,
         );
+        break;
+      }
+      case "update": {
+        pushNotice("info", "Checking GitHub for updates...");
+        try {
+          const result = await client.checkForUpdate({ force: true });
+          if (result.available && result.latestVersion) {
+            const urlHint = result.releaseUrl ? ` (${result.releaseUrl})` : "";
+            const cmdHint =
+              process.platform === "win32"
+                ? "Run `uncensoredcode update` in a terminal to install."
+                : "Run `uncensoredcode update` or `curl -fsSL https://uncensoredcode.com/install.sh | bash`.";
+            pushNotice("info", `Update available: v${result.currentVersion} → v${result.latestVersion}${urlHint}. ${cmdHint}`);
+          } else if (result.error) {
+            pushNotice("warning", `Update check: ${result.error}`);
+          } else {
+            pushNotice("success", `Already up to date (v${result.currentVersion}).`);
+          }
+        } catch (error) {
+          pushNotice("warning", `Update check failed: ${errorMessage(error)}`);
+        }
         break;
       }
       case "quit":

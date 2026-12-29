@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const UNCENSOREDCODE_VERSION = "1.0.1";
+export const UNCENSOREDCODE_VERSION = "1.0.2";
 export const DEFAULT_DAEMON_PORT = 4096;
 export const DEFAULT_UNCENSOREDTOKENS_BASE_URL = "https://uncensoredtokens.com/api/v1";
 export const UNCENSOREDTOKENS_CATALOG_URL = "https://uncensoredtokens.com/api/v1/catalog/models";
@@ -675,6 +675,25 @@ export type UncensoredCodeEvent = {
 export type UncensoredCodeEventInput = {
   [K in UncensoredCodeEventType]: { type: K; sessionId?: string; runId?: string } & UncensoredCodeEventMap[K];
 }[UncensoredCodeEventType];
+
+export interface UpdateAsset {
+  name: string;
+  url: string;
+  size: number;
+}
+
+export interface UpdateCheckResponse {
+  currentVersion: string;
+  latestVersion?: string;
+  releaseName?: string;
+  releaseUrl?: string;
+  notes?: string;
+  publishedAt?: string;
+  available: boolean;
+  checkedAt: string;
+  error?: string;
+  assets: UpdateAsset[];
+}
 
 export interface HealthResponse {
   ok: true;

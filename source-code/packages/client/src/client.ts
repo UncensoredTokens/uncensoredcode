@@ -39,6 +39,7 @@ import {
   type UncensoredCodeConfig,
   type UncensoredCodeEvent,
   type UndoRedoResponse,
+  type UpdateCheckResponse,
   type UpdateSessionInput,
   type UsageResponse,
 } from "@uncensoredcode/protocol";
@@ -457,6 +458,11 @@ export class UncensoredCodeClient {
       withAuth: options.auth === true,
       signal: options.signal,
     });
+  }
+
+  async checkForUpdate(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<UpdateCheckResponse> {
+    const query = options.force ? "?force=1" : "";
+    return this.request<UpdateCheckResponse>("GET", `/v1/update/check${query}`, { signal: options.signal });
   }
 
   async getConfig(): Promise<ConfigResponse> {

@@ -39,6 +39,7 @@ import type {
   UncensoredCodeConfig,
   UncensoredCodeConnectionInfo,
   UndoRedoResponse,
+  UpdateCheckResponse,
   UpdateSessionInput,
   UsageResponse,
 } from "@uncensoredcode/protocol";
@@ -200,6 +201,10 @@ export class UncensoredCodeClient {
 
   health(signal?: AbortSignal): Promise<HealthResponse> {
     return this.request<HealthResponse>("GET", "/v1/health", undefined, signal);
+  }
+
+  checkForUpdate(force = false, signal?: AbortSignal): Promise<UpdateCheckResponse> {
+    return this.request<UpdateCheckResponse>("GET", `/v1/update/check${force ? "?force=1" : ""}`, undefined, signal);
   }
 
   config(signal?: AbortSignal): Promise<ConfigResponse> {

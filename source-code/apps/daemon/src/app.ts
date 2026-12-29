@@ -26,7 +26,7 @@ import {
   type UncensoredCodeEvent,
   type UsageResponse,
 } from "@uncensoredcode/protocol";
-import { EngineError, UncensoredCodeEngine, type EngineOptions } from "@uncensoredcode/core";
+import { EngineError, UncensoredCodeEngine, checkForUpdate, type EngineOptions } from "@uncensoredcode/core";
 import { ZodError } from "zod";
 
 export interface DaemonOptions {
@@ -370,6 +370,12 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
 
     if (resource === "usage" && rest.length === 1 && method === "GET") {
       const payload: UsageResponse = await engine.getUsage(url.searchParams.get("providerId") ?? undefined);
+      return jsonResponse(payload, 200, cors);
+    }
+
+    if (resource === "update" && id === "check" && rest.length === 2 && method === "GET") {
+      const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
+      const payload = await checkForUpdate({ force });
       return jsonResponse(payload, 200, cors);
     }
 
