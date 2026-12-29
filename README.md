@@ -18,6 +18,24 @@ UncensoredCode is a high-craft coding agent designed for developers who want spe
 
 No account required. No tracking. Bring your own API key, sign in with your ChatGPT Plus/Pro plan, or point it at a local model server with zero keys.
 
+<p align="center">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode_1.0.2_x64-setup.exe">
+    <img src="assets/dl-win-desktop.svg" alt="Download Windows Desktop (.exe)" width="196" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-windows-x64.zip">
+    <img src="assets/dl-win-cli.svg" alt="Download Windows CLI (.zip)" width="196" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode-CLI-1.0.2-linux-x64.run">
+    <img src="assets/dl-linux-run.svg" alt="Download Linux CLI (.run)" width="196" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-linux-x64.tar.gz">
+    <img src="assets/dl-linux-tar.svg" alt="Download Linux CLI (.tar.gz)" width="196" />
+  </a>
+</p>
+
 ---
 
 ## Why UncensoredCode?
