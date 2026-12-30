@@ -560,7 +560,18 @@ export class UncensoredCodeEngine {
         entries = parseProvidersFile(readFileSync(file, "utf8"));
       } catch {
         entries = [];
-        this.emitNotice(undefined, "warning", "providers.json could not be read and was treated as empty.");
+        const stamp = nowIso().replace(/[:.]/g, "-");
+        const backupName = `${PROVIDERS_FILE}.corrupt.${stamp}`;
+        try {
+          copyFileSync(file, path.join(this.home, backupName));
+          this.emitNotice(
+            undefined,
+            "warning",
+            `providers.json could not be read. A backup was saved to ${backupName}.`,
+          );
+        } catch {
+          this.emitNotice(undefined, "warning", "providers.json could not be read and was treated as empty.");
+        }
       }
     }
     this.providers.clear();
@@ -2488,6 +2499,21 @@ export class UncensoredCodeEngine {
         const provider = this.providers.get(session.providerId);
         if (!provider) {
           throw new EngineError(`Provider "${session.providerId}" is no longer configured. Choose another provider for this session.`, "provider_not_found", 400);
+        }
+        const presetInfo = getPreset(provider.preset);
+        if (
+          presetInfo &&
+          presetInfo.requiresApiKey &&
+          !presetInfo.allowBlankKey &&
+          provider.kind !== "openai-chatgpt" &&
+          provider.kind !== "mock" &&
+          (!provider.apiKey || !provider.apiKey.trim())
+        ) {
+          throw new EngineError(
+            `${provider.name} has no API key configured. Open Providers to add your key.`,
+            "missing_api_key",
+            401,
+          );
         }
         const adapter = this.adapterFor(provider);
         const modelInfo = await this.resolveModelInfo(provider, adapter, session.modelId);

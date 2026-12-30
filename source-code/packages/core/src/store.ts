@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   DEFAULT_CONFIG,
   DEFAULT_THINKING_LEVEL,
@@ -36,6 +37,41 @@ export const PROVIDERS_FILE = "providers.json";
 export const SESSIONS_DB = "sessions.db";
 export const SECRETS_FILE = "secrets.json";
 
+function atomicWriteFile(filePath: string, content: string, mode?: number): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const temp = join(dir, `.${basename(filePath)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const options = mode !== undefined ? { encoding: "utf8" as const, mode } : { encoding: "utf8" as const };
+  writeFileSync(temp, content, options);
+  if (mode !== undefined) {
+    try {
+      chmodSync(temp, mode);
+    } catch {
+      void 0;
+    }
+  }
+  try {
+    renameSync(temp, filePath);
+  } catch {
+    try {
+      writeFileSync(filePath, content, options);
+    } finally {
+      try {
+        rmSync(temp, { force: true });
+      } catch {
+        void 0;
+      }
+    }
+  }
+  if (mode !== undefined) {
+    try {
+      chmodSync(filePath, mode);
+    } catch {
+      void 0;
+    }
+  }
+}
+
 export class FallbackSecretStore implements SecretStore {
   private filePath: string;
   private useFile = false;
@@ -60,13 +96,7 @@ export class FallbackSecretStore implements SecretStore {
   }
 
   private writeFile(data: Record<string, string>): void {
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    try {
-      chmodSync(this.filePath, 0o600);
-    } catch {
-      void 0;
-    }
+    atomicWriteFile(this.filePath, `${JSON.stringify(data, null, 2)}\n`, 0o600);
   }
 
   private bunSecrets(): typeof Bun.secrets | undefined {
@@ -83,7 +113,7 @@ export class FallbackSecretStore implements SecretStore {
         try {
           const value = await secrets.get({ service: SECRET_SERVICE, name: id });
           if (typeof value === "string" && value.length > 0) return value;
-          return undefined;
+          // Fall through to secrets.json if OS keychain returned empty without throwing.
         } catch {
           this.useFile = true;
         }
@@ -102,6 +132,12 @@ export class FallbackSecretStore implements SecretStore {
       if (secrets) {
         try {
           await secrets.set({ service: SECRET_SERVICE, name: id, value });
+          // Remove any stale fallback copy so an older key cannot resurrect later.
+          const data = this.readFile();
+          if (id in data) {
+            delete data[id];
+            this.writeFile(data);
+          }
           return;
         } catch {
           this.useFile = true;
@@ -184,8 +220,7 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 }
 
 export function saveConfig(home: string, config: UncensoredCodeConfig): void {
-  mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  atomicWriteFile(join(home, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`);
 }
 
 export function parseProvidersFile(text: string): Omit<ProviderConfig, "apiKey">[] {
@@ -242,13 +277,12 @@ export function parseProvidersFile(text: string): Omit<ProviderConfig, "apiKey">
 }
 
 export function writeProvidersFile(home: string, providers: ProviderConfig[]): void {
-  mkdirSync(home, { recursive: true });
   const entries = providers.map((provider) => {
     const copy: Record<string, unknown> = { ...provider };
     delete copy.apiKey;
     return copy;
   });
-  writeFileSync(join(home, PROVIDERS_FILE), `${JSON.stringify(entries, null, 2)}\n`, "utf8");
+  atomicWriteFile(join(home, PROVIDERS_FILE), `${JSON.stringify(entries, null, 2)}\n`);
 }
 
 function normalizeCheckpoint(raw: unknown): Checkpoint | undefined {

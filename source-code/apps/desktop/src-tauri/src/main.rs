@@ -7,8 +7,14 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
+use tauri::Manager;
+
+struct DaemonState {
+    spawned_pid: Mutex<Option<u32>>,
+}
 
 const DEFAULT_PORT: u16 = 4096;
 
@@ -187,53 +193,55 @@ fn stop_daemon(pid: u32) {
     }
 }
 
-fn ensure_daemon() {
+fn ensure_daemon() -> Option<u32> {
     let port = daemon_port();
     if let Some(health) = http_health(port) {
         if health.get("name").and_then(|item| item.as_str()) == Some("uncensoredcode") {
             let running_version = health.get("version").and_then(|item| item.as_str()).unwrap_or_default();
             if running_version == env!("CARGO_PKG_VERSION") {
-                return;
+                return None;
             }
             let Some(pid) = daemon_pid_from_health(&health) else {
                 eprintln!("UncensoredCode: the running daemon is version {running_version}, expected {}, and its process could not be identified.", env!("CARGO_PKG_VERSION"));
-                return;
+                return None;
             };
             stop_daemon(pid);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline && daemon_is_healthy(port) {
-                thread::sleep(Duration::from_millis(90));
+                thread::sleep(Duration::from_millis(100));
             }
             if daemon_is_healthy(port) {
                 eprintln!("UncensoredCode: could not restart the older daemon (pid {pid}).");
-                return;
+                return None;
             }
         }
     }
     let home = uncensoredcode_home();
     if let Err(error) = fs::create_dir_all(&home) {
         eprintln!("UncensoredCode: could not create {}: {error}", home.display());
-        return;
+        return None;
     }
     let mut child = match spawn_daemon(&home, port) {
         Ok(child) => child,
         Err(error) => {
             eprintln!("UncensoredCode: {error}");
-            return;
+            return None;
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if daemon_is_healthy(port) {
-            return;
+            return Some(pid);
         }
         if let Ok(Some(status)) = child.try_wait() {
             eprintln!("UncensoredCode: the local daemon exited during startup ({status}).");
-            return;
+            return None;
         }
-        thread::sleep(Duration::from_millis(90));
+        thread::sleep(Duration::from_millis(100));
     }
-    eprintln!("UncensoredCode: the local daemon did not answer on http://127.0.0.1:{port} within 6 seconds.");
+    eprintln!("UncensoredCode: the local daemon did not answer on http://127.0.0.1:{port} within 10 seconds.");
+    Some(pid)
 }
 
 fn read_port(value: &serde_json::Value) -> u16 {
@@ -337,12 +345,33 @@ fn connection_info() -> Result<ConnectionInfo, String> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .setup(|_app| {
-            ensure_daemon();
+    let app = tauri::Builder::default()
+        .manage(DaemonState {
+            spawned_pid: Mutex::new(None),
+        })
+        .setup(|app| {
+            if let Some(pid) = ensure_daemon() {
+                if let Some(state) = app.try_state::<DaemonState>() {
+                    if let Ok(mut guard) = state.spawned_pid.lock() {
+                        *guard = Some(pid);
+                    }
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![connection_info, open_external])
-        .run(tauri::generate_context!())
-        .expect("error while running UncensoredCode");
+        .build(tauri::generate_context!())
+        .expect("error while building UncensoredCode");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<DaemonState>() {
+                if let Ok(mut guard) = state.spawned_pid.lock() {
+                    if let Some(pid) = guard.take() {
+                        stop_daemon(pid);
+                    }
+                }
+            }
+        }
+    });
 }

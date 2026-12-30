@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const UNCENSOREDCODE_VERSION = "1.0.3";
+export const UNCENSOREDCODE_VERSION = "1.0.4";
 export const DEFAULT_DAEMON_PORT = 4096;
 export const DEFAULT_UNCENSOREDTOKENS_BASE_URL = "https://uncensoredtokens.com/api/v1";
 export const UNCENSOREDTOKENS_CATALOG_URL = "https://uncensoredtokens.com/api/v1/catalog/models";
