@@ -157,6 +157,59 @@ export function ProviderDialog({
   const [filter, setFilter] = useState<ListFilter>("all");
   const [stagedKey, setStagedKey] = useState("");
   const [listNotice, setListNotice] = useState<string | null>(null);
+  const [utFreeBusy, setUtFreeBusy] = useState(false);
+  const [utFreeConnectError, setUtFreeConnectError] = useState<string | null>(null);
+  const utPollRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (utPollRef.current !== null) window.clearInterval(utPollRef.current);
+    };
+  }, []);
+
+  const handleUtFreeConnect = async () => {
+    if (!client) return;
+    setUtFreeConnectError(null);
+    setUtFreeBusy(true);
+    try {
+      const started = await client.startUtConnect({ mode: "pkce", clientLabel: "UncensoredCode Desktop" });
+      await openExternal(started.authorizeUrl);
+      if (utPollRef.current !== null) window.clearInterval(utPollRef.current);
+      utPollRef.current = window.setInterval(async () => {
+        try {
+          const st = await client.utConnectStatus(started.flowId);
+          if (st.status === "completed") {
+            if (utPollRef.current !== null) {
+              window.clearInterval(utPollRef.current);
+              utPollRef.current = null;
+            }
+            setUtFreeBusy(false);
+            await onChanged();
+            onToast(
+              "success",
+              "Connected to UncensoredTokens",
+              st.hasSignInKey
+                ? `Signed in as ${st.username || st.accountId}. Sign-In Key saved safely in your OS keychain.`
+                : `Signed in as ${st.username || st.accountId}.`,
+            );
+            onClose();
+          } else if (st.status === "failed" || st.status === "expired") {
+            if (utPollRef.current !== null) {
+              window.clearInterval(utPollRef.current);
+              utPollRef.current = null;
+            }
+            setUtFreeBusy(false);
+            setUtFreeConnectError(st.error || "Connection expired or failed. Try again.");
+          }
+        } catch {
+          void 0;
+        }
+      }, 1500);
+    } catch (err) {
+      setUtFreeBusy(false);
+      setUtFreeConnectError(errorMessage(err));
+    }
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [presetId, setPresetId] = useState<ProviderPreset>("uncensoredtokens");
   const [name, setName] = useState("");
@@ -1304,6 +1357,29 @@ export function ProviderDialog({
             </header>
 
             <div className="provider-body provider-list-body">
+              {utFreeConnectError && (
+                <div className="provider-notice" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>{utFreeConnectError}</span>
+                </div>
+              )}
+
+              <div className="ut-free-connect-banner">
+                <div className="ut-free-connect-banner__copy">
+                  <strong>Start Free with UncensoredTokens</strong>
+                  <span>No API key or email needed. Includes free daily OpenRouter models + your own upgradeable Account ID.</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={utFreeBusy}
+                  onClick={() => void handleUtFreeConnect()}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  {utFreeBusy ? "Waiting for browser…" : "Start Free"}
+                </button>
+              </div>
+
               <div className="provider-search-row">
                 <div className="provider-search">
                   <Search size={15} aria-hidden="true" />

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import { ArrowUp, ClipboardList, Command, CornerDownLeft, Hammer, Plug, ShieldCheck, Square, Users, Zap } from "lucide-react";
-import type { Mode, ModelListResult, PlanUsageSummary, ProviderSummary, SessionAccess, ThinkingLevel, ThinkingSupport } from "@uncensoredcode/protocol";
+import type { Mode, ModelInfo, ModelListResult, PlanUsageSummary, ProviderSummary, SessionAccess, ThinkingLevel, ThinkingSupport } from "@uncensoredcode/protocol";
 import {
   GUI_COMMANDS,
   commandCategory,
@@ -46,6 +46,7 @@ export interface ComposerProps {
   selectedProviderId?: string | null;
   selectedModelId?: string | null;
   onSelectModel: (providerId: string, modelId: string) => void;
+  onSelectLockedModel?: (providerId: string, model: ModelInfo) => void;
   thinkingLevel: ThinkingLevel;
   onThinkingChange: (level: ThinkingLevel) => void;
   thinkingSupport: ThinkingSupport;
@@ -79,6 +80,7 @@ export function Composer({
   selectedProviderId,
   selectedModelId,
   onSelectModel,
+  onSelectLockedModel,
   thinkingLevel,
   onThinkingChange,
   thinkingSupport,
@@ -367,6 +369,7 @@ export function Composer({
               selectedProviderId={selectedProviderId}
               selectedModelId={selectedModelId}
               onSelectModel={onSelectModel}
+              onSelectLockedModel={onSelectLockedModel}
               onManageProviders={onManageProviders}
               pickerRequest={modelPickerRequest}
             />

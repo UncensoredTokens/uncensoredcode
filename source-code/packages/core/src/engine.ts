@@ -86,11 +86,19 @@ import {
   type UpdateSessionInput,
   type Usage,
   type UsageResponse,
+  type UtConnectStartResult,
+  type UtConnectStatusResult,
+  type UtEntitlements,
+  type UtHandoffResult,
+  type UtSignInKeyResult,
 } from "@uncensoredcode/protocol";
 import {
   ProviderError,
+  annotateModelsWithEntitlements,
   createProviderAdapter,
+  createUtHandoffUrl,
   estimateCostUsd,
+  fetchUtEntitlements,
   isRecord,
   type ChatMessage,
   type ChatRequest,
@@ -98,6 +106,16 @@ import {
   type ProviderAdapter,
   type ProviderAdapterOptions,
 } from "@uncensoredcode/providers";
+import {
+  createPkcePair,
+  exchangeUtCode,
+  maskUtSignInKey,
+  startUtDeviceCode,
+  utApiBase,
+  utSiteOrigin,
+  validateAllowedUtApiBase,
+} from "./ut-connect";
+import { timingSafeEqual } from "node:crypto";
 import {
   CHATGPT_PLAN_SCOPE,
   ChatGptAuthError,
@@ -359,6 +377,29 @@ export class UncensoredCodeEngine {
   private subagentRuns = new Map<string, SubagentControl>();
   private queueDraining = new Set<string>();
   private modelCache = new Map<string, { models: ModelInfo[]; fetchedAt: number }>();
+  private utEntitlementsCache = new Map<string, { data: UtEntitlements; fetchedAt: number }>();
+  private utConnectFlows = new Map<
+    string,
+    {
+      flowId: string;
+      mode: "pkce" | "device";
+      apiBase: string;
+      verifier: string;
+      state: string;
+      clientLabel: string;
+      deviceCode?: string;
+      userCode?: string;
+      expiresAtMs: number;
+      status: "pending" | "completed" | "failed" | "expired";
+      providerId?: string;
+      accountId?: string;
+      username?: string;
+      hasSignInKey?: boolean;
+      error?: string;
+      server?: { stop: (closeActiveConnections?: boolean) => void };
+      lastPollMs: number;
+    }
+  >();
   private thinkingSupportCache = new Map<string, ThinkingSupport>();
   private thinkingProbePending = new Map<string, Promise<ThinkingSupport>>();
   private usageStore!: PlanUsageStore;
@@ -442,6 +483,14 @@ export class UncensoredCodeEngine {
       }
     }
     this.chatGptFlows.clear();
+    for (const flow of this.utConnectFlows.values()) {
+      try {
+        flow.server?.stop(true);
+      } catch {
+        void 0;
+      }
+    }
+    this.utConnectFlows.clear();
     try {
       this.store.close();
     } catch {
@@ -713,10 +762,16 @@ export class UncensoredCodeEngine {
     } catch {
       void 0;
     }
+    try {
+      await this.secretStore.delete(`ut-seed:${id}`);
+    } catch {
+      void 0;
+    }
     this.providers.delete(id);
     this.usageStore.clear(id);
     this.persistProviders();
     this.modelCache.delete(id);
+    this.utEntitlementsCache.delete(id);
   }
 
   private chatGptSecretKey(providerId: string): string {
@@ -1119,17 +1174,357 @@ export class UncensoredCodeEngine {
     this.assertReady();
     const provider = this.requireProvider(id);
     const result = await this.adapterFor(provider).listModels();
-    this.modelCache.set(id, { models: result.models, fetchedAt: Date.now() });
-    return result;
+    let models = result.models;
+    if (provider.kind === "uncensoredtokens" && provider.apiKey && provider.apiKey.trim()) {
+      try {
+        const entitlements = await this.getUtEntitlements(id, false);
+        models = annotateModelsWithEntitlements(models, entitlements);
+      } catch {
+        // Offline or legacy server without entitlements endpoint: keep raw catalog list.
+      }
+    }
+    this.modelCache.set(id, { models, fetchedAt: Date.now() });
+    return { ...result, models };
   }
 
-  private async resolveModelInfo(provider: ProviderConfig, adapter: ProviderAdapter, modelId: string): Promise<ModelInfo | undefined> {
+  private utSeedKey(providerId: string): string {
+    return `ut-seed:${providerId}`;
+  }
+
+  async getUtEntitlements(providerId: string, refresh = false): Promise<UtEntitlements> {
+    this.assertReady();
+    const provider = this.requireProvider(providerId);
+    if (provider.kind !== "uncensoredtokens") {
+      throw new EngineError("Entitlements are only available for UncensoredTokens providers.", "unsupported_provider", 400);
+    }
+    const cached = this.utEntitlementsCache.get(providerId);
+    if (!refresh && cached && Date.now() - cached.fetchedAt < 60_000) {
+      return cached.data;
+    }
+    const data = await fetchUtEntitlements(provider);
+    this.utEntitlementsCache.set(providerId, { data, fetchedAt: Date.now() });
+    if (refresh) {
+      this.modelCache.delete(providerId);
+    }
+    return data;
+  }
+
+  async createUtHandoff(
+    providerId: string,
+    target: "subscription" | "wallet" | "keys" | "dashboard",
+    model?: string,
+  ): Promise<UtHandoffResult> {
+    this.assertReady();
+    const provider = this.requireProvider(providerId);
+    if (provider.kind !== "uncensoredtokens") {
+      throw new EngineError("Browser handoff is only available for UncensoredTokens providers.", "unsupported_provider", 400);
+    }
+    return createUtHandoffUrl(provider, target, model);
+  }
+
+  async getUtSignInKey(providerId: string, reveal = false): Promise<UtSignInKeyResult> {
+    this.assertReady();
+    const provider = this.requireProvider(providerId);
+    if (provider.kind !== "uncensoredtokens") {
+      throw new EngineError("Sign-in keys are only available for UncensoredTokens providers.", "unsupported_provider", 400);
+    }
+    const raw = (await this.secretStore.get(this.utSeedKey(providerId))) ?? "";
+    const ent = this.utEntitlementsCache.get(providerId)?.data;
+    if (!raw.trim()) {
+      return {
+        providerId,
+        hasKey: false,
+        authMethod: ent?.authMethod,
+        username: ent?.username ?? provider.accountLabel,
+      };
+    }
+    return {
+      providerId,
+      hasKey: true,
+      masked: maskUtSignInKey(raw),
+      key: reveal ? raw.trim() : undefined,
+      authMethod: ent?.authMethod ?? "token",
+      username: ent?.username ?? provider.accountLabel,
+    };
+  }
+
+  private async finalizeUtConnect(
+    flow: {
+      apiBase: string;
+      clientLabel: string;
+      status: "pending" | "completed" | "failed" | "expired";
+      providerId?: string;
+      accountId?: string;
+      username?: string;
+      hasSignInKey?: boolean;
+      error?: string;
+    },
+    apiKey: string,
+    signInKey: string | undefined,
+    entitlements: UtEntitlements,
+  ): Promise<void> {
+    let existing = [...this.providers.values()].find(
+      (p) => p.kind === "uncensoredtokens" && utApiBase(p.baseUrl) === utApiBase(flow.apiBase),
+    );
+    const catalogModels = await this.adapterFor(
+      existing ?? {
+        id: "temp-ut",
+        name: "UncensoredTokens",
+        kind: "uncensoredtokens",
+        preset: "uncensoredtokens",
+        baseUrl: utApiBase(flow.apiBase),
+        apiKey,
+        models: [],
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+    )
+      .listModels()
+      .then((res) => annotateModelsWithEntitlements(res.models, entitlements))
+      .catch(() => [] as ModelInfo[]);
+    const unlockedIds = catalogModels.filter((m) => !m.locked).map((m) => m.id);
+    const defaultModel = unlockedIds[0] ?? catalogModels[0]?.id;
+    const pickedModels = catalogModels.map((m) => m.id).slice(0, 60);
+
+    if (existing) {
+      await this.updateProvider(existing.id, {
+        apiKey,
+        models: pickedModels.length > 0 ? pickedModels : existing.models,
+        defaultModel: unlockedIds.includes(existing.defaultModel ?? "") ? existing.defaultModel : defaultModel,
+      });
+      const refreshed = this.providers.get(existing.id);
+      if (refreshed) {
+        refreshed.accountLabel = entitlements.username || entitlements.accountId;
+        this.persistProviders();
+      }
+    } else {
+      const created = await this.createProvider({
+        name: "UncensoredTokens",
+        kind: "uncensoredtokens",
+        preset: "uncensoredtokens",
+        baseUrl: utApiBase(flow.apiBase),
+        apiKey,
+        models: pickedModels,
+        defaultModel,
+      });
+      existing = this.providers.get(created.id);
+      if (existing) {
+        existing.accountLabel = entitlements.username || entitlements.accountId;
+        this.persistProviders();
+        if (!this.config.defaultProviderId) {
+          this.config.defaultProviderId = existing.id;
+          if (defaultModel) this.config.defaultModelId = defaultModel;
+          this.persistConfig();
+        }
+      }
+    }
+    if (existing && signInKey) {
+      await this.secretStore.set(this.utSeedKey(existing.id), signInKey);
+    }
+    if (existing) {
+      this.utEntitlementsCache.set(existing.id, { data: entitlements, fetchedAt: Date.now() });
+      this.modelCache.set(existing.id, { models: catalogModels, fetchedAt: Date.now() });
+      flow.providerId = existing.id;
+    }
+    flow.accountId = entitlements.accountId;
+    flow.username = entitlements.username;
+    flow.hasSignInKey = Boolean(signInKey);
+    flow.status = "completed";
+  }
+
+  async startUtConnect(input: { mode?: "pkce" | "device"; clientLabel?: string; baseUrl?: string } = {}): Promise<UtConnectStartResult> {
+    this.assertReady();
+    // Prune expired flows and cap pending loopback listeners to prevent DoS (M2).
+    const nowMs = Date.now();
+    for (const [key, existing] of this.utConnectFlows.entries()) {
+      if (nowMs > existing.expiresAtMs + 5 * 60_000) {
+        try { existing.server?.stop(true); } catch { void 0; }
+        this.utConnectFlows.delete(key);
+      }
+    }
+    const pendingCount = [...this.utConnectFlows.values()].filter((f) => f.status === "pending").length;
+    if (pendingCount >= 5) {
+      throw new EngineError("Too many active UncensoredTokens connect flows. Finish or wait for one to expire.", "too_many_flows", 429);
+    }
+    const apiBase = validateAllowedUtApiBase(input.baseUrl ?? DEFAULT_UNCENSOREDTOKENS_BASE_URL);
+    const siteOrigin = utSiteOrigin(apiBase);
+    const clientLabel = (input.clientLabel ?? "UncensoredCode").trim().slice(0, 64) || "UncensoredCode";
+    const mode: "pkce" | "device" = input.mode === "device" ? "device" : "pkce";
+    const pkce = await createPkcePair();
+    const flowId = crypto.randomUUID();
+    const expiresAtMs = Date.now() + 10 * 60_000;
+
+    if (mode === "device") {
+      const started = await startUtDeviceCode(apiBase, pkce.challenge, clientLabel);
+      this.utConnectFlows.set(flowId, {
+        flowId,
+        mode: "device",
+        apiBase,
+        verifier: pkce.verifier,
+        state: pkce.state,
+        clientLabel,
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        expiresAtMs,
+        status: "pending",
+        lastPollMs: 0,
+      });
+      return {
+        flowId,
+        mode: "device",
+        authorizeUrl: started.verificationUri,
+        userCode: started.userCode,
+        expiresAt: started.expiresAt || new Date(expiresAtMs).toISOString(),
+        intervalSec: started.intervalSec || 5,
+      };
+    }
+
+    const flowState: {
+      flowId: string;
+      mode: "pkce";
+      apiBase: string;
+      verifier: string;
+      state: string;
+      clientLabel: string;
+      expiresAtMs: number;
+      status: "pending" | "completed" | "failed" | "expired";
+      providerId?: string;
+      accountId?: string;
+      username?: string;
+      hasSignInKey?: boolean;
+      error?: string;
+      server?: { stop: (closeActiveConnections?: boolean) => void };
+      lastPollMs: number;
+    } = {
+      flowId,
+      mode: "pkce",
+      apiBase,
+      verifier: pkce.verifier,
+      state: pkce.state,
+      clientLabel,
+      expiresAtMs,
+      status: "pending",
+      lastPollMs: 0,
+    };
+
+    let handled = false;
+    const callbackServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        if (req.method !== "GET") {
+          return new Response("Method not allowed", { status: 405 });
+        }
+        const u = new URL(req.url);
+        if (u.pathname !== "/callback") {
+          return new Response("Not found", { status: 404 });
+        }
+        if (handled) {
+          return new Response("Authorization already processed.", { status: 409 });
+        }
+        const cbState = u.searchParams.get("state") ?? "";
+        const code = u.searchParams.get("code") ?? "";
+        const stateA = Buffer.from(cbState);
+        const stateB = Buffer.from(pkce.state);
+        if (!code || stateA.length !== stateB.length || !timingSafeEqual(stateA, stateB)) {
+          return new Response("Invalid connection callback.", { status: 400 });
+        }
+        handled = true;
+        try {
+          const res = await exchangeUtCode(apiBase, code, pkce.verifier);
+          if (res.status !== "ok") {
+            throw new Error("Authorization is still pending.");
+          }
+          await this.finalizeUtConnect(flowState, res.data.apiKey, res.data.signInKey, res.data.entitlements);
+          queueMicrotask(() => {
+            try { callbackServer.stop(true); } catch { void 0; }
+            flowState.server = undefined;
+          });
+          return new Response(
+            "<!doctype html><html><body style='font-family:system-ui;padding:40px;text-align:center'><h2>UncensoredCode Connected</h2><p>You can close this tab and return to UncensoredCode.</p></body></html>",
+            { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } },
+          );
+        } catch (err) {
+          flowState.status = "failed";
+          flowState.error = err instanceof Error ? err.message : "Connection failed.";
+          queueMicrotask(() => {
+            try { callbackServer.stop(true); } catch { void 0; }
+            flowState.server = undefined;
+          });
+          return new Response("Could not finish connecting UncensoredCode. Please try again.", { status: 400 });
+        }
+      },
+    });
+    flowState.server = callbackServer;
+    this.utConnectFlows.set(flowId, flowState);
+    const expiryTimer = setTimeout(() => {
+      if (flowState.status === "pending") flowState.status = "expired";
+      if (flowState.server) {
+        try { flowState.server.stop(true); } catch { void 0; }
+        flowState.server = undefined;
+      }
+    }, 10 * 60_000);
+    if (typeof expiryTimer === "object" && "unref" in expiryTimer) expiryTimer.unref();
+    const redirectUri = `http://127.0.0.1:${callbackServer.port}/callback`;
+    const authorizeUrl = `${siteOrigin}/#/connect?challenge=${encodeURIComponent(pkce.challenge)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(pkce.state)}&client_label=${encodeURIComponent(clientLabel)}`;
+    return {
+      flowId,
+      mode: "pkce",
+      authorizeUrl,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  async getUtConnectStatus(flowId: string): Promise<UtConnectStatusResult> {
+    this.assertReady();
+    const flow = this.utConnectFlows.get(flowId);
+    if (!flow) {
+      throw new EngineError("Connect flow not found.", "not_found", 404);
+    }
+    if (flow.status === "pending" && Date.now() > flow.expiresAtMs) {
+      flow.status = "expired";
+      if (flow.server) {
+        try { flow.server.stop(true); } catch { void 0; }
+        flow.server = undefined;
+      }
+    }
+    if (flow.mode === "device" && flow.status === "pending" && flow.deviceCode && Date.now() - flow.lastPollMs >= 5_500) {
+      flow.lastPollMs = Date.now();
+      try {
+        const res = await exchangeUtCode(flow.apiBase, flow.deviceCode, flow.verifier);
+        if (res.status === "ok") {
+          await this.finalizeUtConnect(flow, res.data.apiKey, res.data.signInKey, res.data.entitlements);
+        } else if (res.status === "retry") {
+          // Back off on HTTP 429 / 5xx instead of killing the device flow (M6).
+          flow.lastPollMs = Date.now() + 5_000;
+        }
+      } catch (err) {
+        if (err instanceof TypeError) {
+          // Transient offline/network glitch: keep polling.
+          flow.lastPollMs = Date.now() + 3_000;
+        } else {
+          flow.status = "failed";
+          flow.error = err instanceof Error ? err.message : "Device connection failed.";
+        }
+      }
+    }
+    return {
+      flowId: flow.flowId,
+      status: flow.status,
+      providerId: flow.providerId,
+      accountId: flow.accountId,
+      username: flow.username,
+      hasSignInKey: flow.hasSignInKey,
+      error: flow.error,
+    };
+  }
+
+  private async resolveModelInfo(provider: ProviderConfig, _adapter: ProviderAdapter, modelId: string): Promise<ModelInfo | undefined> {
     let entry = this.modelCache.get(provider.id);
     if (!entry || Date.now() - entry.fetchedAt > MODEL_CACHE_TTL_MS) {
       try {
-        const result = await adapter.listModels();
+        const result = await this.listProviderModels(provider.id);
         entry = { models: result.models, fetchedAt: Date.now() };
-        this.modelCache.set(provider.id, entry);
       } catch {
         if (!entry) entry = { models: [], fetchedAt: Date.now() };
       }

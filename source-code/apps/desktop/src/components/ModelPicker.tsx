@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Boxes, Brain, Check, ChevronDown, Search, ShieldCheck, Wrench } from "lucide-react";
+import { Boxes, Brain, Check, ChevronDown, Lock, Search, ShieldCheck, Wrench } from "lucide-react";
 import { resolveModelBrand } from "@uncensoredcode/protocol";
 import type { ModelInfo, ModelListResult, ProviderSummary } from "@uncensoredcode/protocol";
 import { formatPrice, formatTokens, hostOf } from "../lib/format";
@@ -14,6 +14,7 @@ export interface ModelPickerProps {
   selectedProviderId?: string | null;
   selectedModelId?: string | null;
   onSelectModel: (providerId: string, modelId: string) => void;
+  onSelectLockedModel?: (providerId: string, model: ModelInfo) => void;
   onManageProviders: () => void;
   pickerRequest: { nonce: number; query: string };
 }
@@ -21,12 +22,19 @@ export interface ModelPickerProps {
 function modelBadges(model: ModelInfo) {
   return (
     <>
+      {model.isFree && <Badge tone="green">FREE</Badge>}
+      {model.locked && (
+        <Badge tone="amber" icon={<Lock size={10} />}>
+          {model.lockReason === "quota_exhausted" ? "Daily cap" : "Locked"}
+        </Badge>
+      )}
       {model.privacy?.tee && (
         <Badge tone="blue" icon={<ShieldCheck size={10} />}>
           TEE
         </Badge>
       )}
       {model.privacy?.zdr && <Badge tone="green">ZDR</Badge>}
+      {model.isFree && !model.privacy?.tee && !model.privacy?.zdr && <Badge tone="neutral">Standard</Badge>}
       {model.capabilities.tools && (
         <Badge tone="neutral" icon={<Wrench size={10} />}>
           Tools
@@ -48,6 +56,7 @@ export function ModelPicker({
   selectedProviderId,
   selectedModelId,
   onSelectModel,
+  onSelectLockedModel,
   onManageProviders,
   pickerRequest,
 }: ModelPickerProps) {
@@ -194,13 +203,21 @@ export function ModelPicker({
                         type="button"
                         role="option"
                         aria-selected={selected}
-                        className={cx("model-item", selected && "is-selected")}
+                        aria-disabled={model.locked ? true : undefined}
+                        className={cx("model-item", selected && "is-selected", model.locked && "is-locked")}
                         onClick={() => {
+                          if (model.locked) {
+                            setOpen(false);
+                            onSelectLockedModel?.(provider.id, model);
+                            return;
+                          }
                           onSelectModel(provider.id, model.id);
                           setOpen(false);
                         }}
                       >
-                        <span className="model-item-check">{selected && <Check size={13} aria-hidden="true" />}</span>
+                        <span className="model-item-check">
+                          {model.locked ? <Lock size={12} aria-hidden="true" /> : selected && <Check size={13} aria-hidden="true" />}
+                        </span>
                         <ModelIcon modelId={model.id} preset={provider.preset} size={18} className="model-item-icon" />
                         <span className="model-item-body">
                           <span className="model-item-head">

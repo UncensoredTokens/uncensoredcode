@@ -131,6 +131,14 @@ export function ModelModal({
 
   const choose = (model: ModelInfo | undefined) => {
     if (!provider || !model || selecting) return;
+    if (model.locked) {
+      setError(
+        model.lockReason === "quota_exhausted"
+          ? "Free daily tokens used up. Subscribe at uncensoredtokens.com/#/subscription (from $12/mo) to unlock 250+ private models."
+          : `${model.id} requires a subscription or wallet balance. Subscribe at uncensoredtokens.com/#/subscription (from $12/mo) to unlock.`,
+      );
+      return;
+    }
     setSelecting(true);
     Promise.resolve(onSelect(provider.id, model)).catch((selectError: unknown) => {
       setError(errorMessage(selectError));
@@ -282,7 +290,8 @@ export function ModelModal({
                 const trailing = [meta, price !== "—" ? price : "", caps].filter(Boolean).join(" · ");
                 const brand = resolveModelBrand(model.id, provider.preset);
                 const brandTag = brand ? `[${brand.label}] ` : "";
-                const idMax = Math.max(14, inner - visibleLength(trailing) - 10 - brandTag.length);
+                const tierTag = model.locked ? "[LOCKED] " : model.isFree ? "[FREE] " : "";
+                const idMax = Math.max(12, inner - visibleLength(trailing) - 10 - brandTag.length - tierTag.length);
                 return (
                   <box key={model.id} style={{ backgroundColor: isSelected ? theme.bgElevated : undefined }}>
                     <text wrapMode="none">
@@ -290,12 +299,20 @@ export function ModelModal({
                         {isSelected ? "❯ " : "  "}
                       </span>
                       <span fg={currentChoice ? theme.leaf : theme.textFaint}>{currentChoice ? "● " : "  "}</span>
+                      {tierTag ? (
+                        <span fg={model.locked ? theme.gold : theme.leaf} attributes={TextAttributes.BOLD}>
+                          {tierTag}
+                        </span>
+                      ) : null}
                       {brand ? (
                         <span fg={brand.color} attributes={TextAttributes.BOLD}>
                           {brandTag}
                         </span>
                       ) : null}
-                      <span fg={isSelected ? theme.text : theme.textDim} attributes={isSelected ? TextAttributes.BOLD : undefined}>
+                      <span
+                        fg={model.locked ? theme.textFaint : isSelected ? theme.text : theme.textDim}
+                        attributes={isSelected && !model.locked ? TextAttributes.BOLD : undefined}
+                      >
                         {truncate(model.id, idMax).padEnd(idMax)}
                       </span>
                       <span fg={theme.textFaint}> {trailing}</span>

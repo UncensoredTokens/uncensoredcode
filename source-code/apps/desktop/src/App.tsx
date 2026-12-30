@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collectResearchSources, isThinkingLevel, PROVIDER_PRESETS } from "@uncensoredcode/protocol";
-import type { ProviderPreset, ProviderSummary, SessionAccess, ThinkingSupport, UncensoredCodeCommandSpec, UpdateCheckResponse } from "@uncensoredcode/protocol";
+import type { ModelInfo, ProviderPreset, ProviderSummary, SessionAccess, ThinkingSupport, UncensoredCodeCommandSpec, UpdateCheckResponse, UtEntitlements } from "@uncensoredcode/protocol";
 import { AgentsDialog } from "./components/AgentsDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import type { PaletteMode } from "./components/CommandPalette";
@@ -24,6 +24,7 @@ import { Timeline } from "./components/Timeline";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { UpdateModal } from "./components/UpdateModal";
+import { UtUnlockModal } from "./components/UtUnlockModal";
 import { WaitingScreen } from "./components/WaitingScreen";
 import { useMediaQuery, readChoice, readFlag, writeChoice, writeFlag } from "./hooks/useMediaQuery";
 import { MotionContext, readStoredMotion, resolveMotion, storeMotion } from "./hooks/useMotion";
@@ -108,6 +109,54 @@ export default function App() {
   const [folderPicker, setFolderPicker] = useState<{ initialPath?: string } | null>(null);
   const [sessionDelete, setSessionDelete] = useState<{ query: string } | null>(null);
   const [providerDialog, setProviderDialog] = useState<{ provider: ProviderSummary | null; preset: ProviderPreset | null } | null>(null);
+  const [utUnlock, setUtUnlock] = useState<{ providerId: string; modelId?: string; reason: "subscription_required" | "quota_exhausted" } | null>(null);
+  const [utEntitlements, setUtEntitlements] = useState<UtEntitlements | null>(null);
+  const [utSignInBarDismissed, setUtSignInBarDismissed] = useState(false);
+  const [utSignInBar, setUtSignInBar] = useState<{ providerId: string; username: string; masked: string } | null>(null);
+
+  useEffect(() => {
+    const client = uncensoredcode.client;
+    if (!client) return;
+    const utProvider = state.providers.find((p) => p.kind === "uncensoredtokens");
+    if (!utProvider) {
+      setUtSignInBar(null);
+      return;
+    }
+    void client
+      .utSignInKey(utProvider.id, false)
+      .then((info) => {
+        if (info.hasKey && info.masked) {
+          setUtSignInBar({
+            providerId: utProvider.id,
+            username: info.username || utProvider.accountLabel || "guest",
+            masked: info.masked,
+          });
+        } else {
+          setUtSignInBar(null);
+        }
+      })
+      .catch(() => setUtSignInBar(null));
+  }, [state.providers, uncensoredcode.client]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (!utUnlock) return;
+      const client = uncensoredcode.client;
+      if (!client) return;
+      void client
+        .utEntitlements(utUnlock.providerId, true)
+        .then((next) => {
+          setUtEntitlements(next);
+          if (next.hasPaidAccess) {
+            setUtUnlock(null);
+            void uncensoredcode.refreshProviders();
+          }
+        })
+        .catch(() => void 0);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [uncensoredcode.client, uncensoredcode.refreshProviders, utUnlock]);
   const [composerDraft, setComposerDraft] = useState("");
   const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({ open: false, mode: "commands" });
   const [modelPickerRequest, setModelPickerRequest] = useState<{ nonce: number; query: string }>({ nonce: 0, query: "" });
@@ -1103,6 +1152,39 @@ export default function App() {
                 onResume={() => void uncensoredcode.resumeQueue()}
               />
 
+              {utSignInBar && !utSignInBarDismissed && (
+                <div className="ut-free-connect-banner" style={{ margin: "0 16px 8px", padding: "8px 12px" }}>
+                  <div className="ut-free-connect-banner__copy">
+                    <span style={{ fontSize: "12px" }}>
+                      Account <strong>{utSignInBar.username}</strong> &middot; Your UncensoredTokens.com Sign-In Key:{" "}
+                      <code>{utSignInBar.masked}</code>
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      onClick={() => {
+                        setUtUnlock({ providerId: utSignInBar.providerId, reason: "subscription_required" });
+                        if (uncensoredcode.client) {
+                          void uncensoredcode.client.utEntitlements(utSignInBar.providerId, false).then(setUtEntitlements).catch(() => void 0);
+                        }
+                      }}
+                    >
+                      View Key &amp; Subscribe
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      aria-label="Dismiss Sign-In Key reminder"
+                      onClick={() => setUtSignInBarDismissed(true)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <Composer
                 mode={mode}
                 onModeChange={(next) => void uncensoredcode.setMode(next)}
@@ -1124,6 +1206,16 @@ export default function App() {
                 selectedProviderId={selectedProviderId}
                 selectedModelId={selectedModelId}
                 onSelectModel={(providerId, modelId) => void uncensoredcode.setModel(providerId, modelId)}
+                onSelectLockedModel={(providerId, model) => {
+                  setUtUnlock({
+                    providerId,
+                    modelId: model.id,
+                    reason: model.lockReason ?? "subscription_required",
+                  });
+                  if (uncensoredcode.client) {
+                    void uncensoredcode.client.utEntitlements(providerId, false).then(setUtEntitlements).catch(() => void 0);
+                  }
+                }}
                 thinkingLevel={thinkingLevel}
                 onThinkingChange={(level) => void uncensoredcode.setThinkingLevel(level)}
                 thinkingSupport={thinkingSupport.support}
@@ -1267,6 +1359,25 @@ export default function App() {
             onClose={() => setProviderDialog(null)}
             onChanged={uncensoredcode.refreshProviders}
             onToast={toastBridge}
+          />
+        )}
+
+        {utUnlock && uncensoredcode.client && (
+          <UtUnlockModal
+            api={uncensoredcode.client}
+            providerId={utUnlock.providerId}
+            modelId={utUnlock.modelId}
+            reason={utUnlock.reason}
+            entitlements={utEntitlements}
+            onRefresh={async () => {
+              const client = uncensoredcode.client;
+              if (!client) return null;
+              const next = await client.utEntitlements(utUnlock.providerId, true);
+              setUtEntitlements(next);
+              await uncensoredcode.refreshProviders();
+              return next;
+            }}
+            onClose={() => setUtUnlock(null)}
           />
         )}
 

@@ -33,6 +33,7 @@ export {
   parseCompactionSummary,
 } from "./compaction";
 export { FallbackSecretStore, SECRET_SERVICE } from "./store";
+export { maskUtSignInKey } from "./ut-connect";
 export {
   GIT_IDENTITY_ARGS,
   checkpointRepoDir,

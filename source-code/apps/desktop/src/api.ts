@@ -42,6 +42,11 @@ import type {
   UpdateCheckResponse,
   UpdateSessionInput,
   UsageResponse,
+  UtConnectStartResult,
+  UtConnectStatusResult,
+  UtEntitlements,
+  UtHandoffResult,
+  UtSignInKeyResult,
 } from "@uncensoredcode/protocol";
 
 export type ConnectionMode = "tauri" | "browser";
@@ -258,6 +263,36 @@ export class UncensoredCodeClient {
 
   cancelChatGptAuth(flowId: string): Promise<ChatGptAuthFlowResponse> {
     return this.request<ChatGptAuthFlowResponse>("POST", `/v1/auth/chatgpt/${encodeURIComponent(flowId)}/cancel`, {});
+  }
+
+  startUtConnect(input: { mode?: "pkce" | "device"; clientLabel?: string; baseUrl?: string } = {}): Promise<UtConnectStartResult> {
+    return this.request<UtConnectStartResult>("POST", "/v1/ut/connect/start", input);
+  }
+
+  utConnectStatus(flowId: string): Promise<UtConnectStatusResult> {
+    return this.request<UtConnectStatusResult>("GET", `/v1/ut/connect/status?id=${encodeURIComponent(flowId)}`);
+  }
+
+  utEntitlements(providerId: string, refresh = false): Promise<UtEntitlements> {
+    return this.request<UtEntitlements>(
+      "GET",
+      `/v1/ut/entitlements?providerId=${encodeURIComponent(providerId)}${refresh ? "&refresh=1" : ""}`,
+    );
+  }
+
+  utHandoff(
+    providerId: string,
+    target: "subscription" | "wallet" | "keys" | "dashboard",
+    model?: string,
+  ): Promise<UtHandoffResult> {
+    return this.request<UtHandoffResult>("POST", "/v1/ut/handoff", { providerId, target, model });
+  }
+
+  utSignInKey(providerId: string, reveal = false): Promise<UtSignInKeyResult> {
+    return this.request<UtSignInKeyResult>(
+      "GET",
+      `/v1/ut/signin-key?providerId=${encodeURIComponent(providerId)}${reveal ? "&reveal=1" : ""}`,
+    );
   }
 
   listSkills(workspace?: string): Promise<SkillsResponse> {

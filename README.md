@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>A free, open-source, zero-telemetry coding agent for your terminal and desktop.</strong><br/>
-  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.2 (Stable)</strong>
+  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.3 (Stable)</strong>
 </p>
 
 > **One engine. Two first-class clients. 35+ model providers. Zero telemetry.**
@@ -19,19 +19,19 @@ UncensoredCode is a high-craft coding agent designed for developers who want spe
 No account required. No tracking. Bring your own API key, sign in with your ChatGPT Plus/Pro plan, or point it at a local model server with zero keys.
 
 <p align="center">
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode_1.0.2_x64-setup.exe">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/UncensoredCode_1.0.3_x64-setup.exe">
     <img src="assets/dl-win-desktop.svg" alt="Download Windows Desktop (.exe)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-windows-x64.zip">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/uncensoredcode-cli-v1.0.3-windows-x64.zip">
     <img src="assets/dl-win-cli.svg" alt="Download Windows CLI (.zip)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode-CLI-1.0.2-linux-x64.run">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/UncensoredCode-CLI-1.0.3-linux-x64.run">
     <img src="assets/dl-linux-run.svg" alt="Download Linux CLI (.run)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-linux-x64.tar.gz">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/uncensoredcode-cli-v1.0.3-linux-x64.tar.gz">
     <img src="assets/dl-linux-tar.svg" alt="Download Linux CLI (.tar.gz)" width="196" />
   </a>
 </p>
@@ -54,23 +54,23 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 ├── LICENSE                # Apache-2.0 license
 ├── assets/                # Blue mascot logo (PNG/SVG) and social preview banner
 ├── source-code/           # Complete monorepo source (Bun + TypeScript + Tauri 2)
-└── Releases (v1.0.2)      # Prebuilt CLI & Desktop installers attached as release assets
+└── Releases (v1.0.3)      # Prebuilt CLI & Desktop installers attached as release assets
 ```
 
 ---
 
-## Download & Install (Stable v1.0.2)
+## Download & Install (Stable v1.0.3)
 
-Prebuilt releases are attached to the [**v1.0.2 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.2). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
+Prebuilt releases are attached to the [**v1.0.3 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.3). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows Desktop** | [`UncensoredCode_1.0.2_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode_1.0.2_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
-| **Windows CLI** | [`uncensoredcode-cli-v1.0.2-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
-| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.2-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/uncensoredcode-cli-v1.0.2-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
-| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.2-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.2/UncensoredCode-CLI-1.0.2-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.2-linux-x64.run` (supports `--dir`) |
+| **Windows Desktop** | [`UncensoredCode_1.0.3_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/UncensoredCode_1.0.3_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
+| **Windows CLI** | [`uncensoredcode-cli-v1.0.3-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/uncensoredcode-cli-v1.0.3-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
+| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.3-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/uncensoredcode-cli-v1.0.3-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
+| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.3-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.3/UncensoredCode-CLI-1.0.3-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.3-linux-x64.run` (supports `--dir`) |
 
-> **Note:** Local Windows installers in v1.0.2 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
+> **Note:** Local Windows installers in v1.0.3 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
 
 ---
 

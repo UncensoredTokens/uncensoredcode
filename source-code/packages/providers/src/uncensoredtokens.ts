@@ -5,6 +5,8 @@ import {
   type ModelListResult,
   type ProviderConfig,
   type ProviderTestResult,
+  type UtEntitlements,
+  type UtHandoffResult,
 } from "@uncensoredcode/protocol";
 import type { ChatRequest, ProviderAdapter, ProviderStreamEvent } from "./types";
 import { ProviderError } from "./types";
@@ -72,6 +74,14 @@ export function mapUtCatalogModel(raw: unknown, config: ProviderConfig): ModelIn
     vision: modalities.includes("image"),
     streaming: true,
   };
+  const isFree = truthy(raw.free) || (id.toLowerCase().endsWith(":free") && (inputPrice ?? 0) === 0 && (outputPrice ?? 0) === 0);
+  const rawPrivacyTier = str(raw.privacy_tier)?.toLowerCase();
+  const privacyTier: "tee" | "zdr" | "free" =
+    rawPrivacyTier === "free" || isFree
+      ? "free"
+      : rawPrivacyTier === "tee" || privacy.tee
+        ? "tee"
+        : "zdr";
   const model: ModelInfo = {
     id,
     name: str(raw.name) ?? id,
@@ -79,6 +89,8 @@ export function mapUtCatalogModel(raw: unknown, config: ProviderConfig): ModelIn
     contextWindow,
     capabilities,
     privacy,
+    isFree,
+    privacyTier,
   };
   const providerLabel = str(raw.provider) ?? str(raw.provider_label);
   if (providerLabel) model.providerLabel = providerLabel;
@@ -209,6 +221,13 @@ export function decodeUncensoredTokensError(config: ProviderConfig, status: numb
         { status },
       );
     case 402: {
+      if (/free[_\s-]?quota|free[_\s-]?requests/.test(haystack)) {
+        return new ProviderError(
+          `${label}: today's free token allowance is used up (HTTP 402). Subscribe starting at $12/mo to unlock 250+ private TEE/ZDR models. ${detail}`,
+          "free_quota_exceeded",
+          { status },
+        );
+      }
       if (/key[_\s-]?budget|budget[_\s-]?exceeded|per[_\s-]?key|key[_\s-]?limit/.test(haystack)) {
         return new ProviderError(
           `${label}: this API key has reached its spending limit (key_budget_exceeded, HTTP 402). Raise the key budget or use a different key. ${detail}`,
@@ -248,6 +267,13 @@ export function decodeUncensoredTokensError(config: ProviderConfig, status: numb
         { status },
       );
     case 429:
+      if (/free[_\s-]?pool/.test(haystack)) {
+        return new ProviderError(
+          `${label}: free tier capacity is temporarily full for today (HTTP 429). Subscribe starting at $12/mo for uninterrupted access to 250+ private models. ${detail}`,
+          "free_pool_exhausted",
+          { status },
+        );
+      }
       return new ProviderError(
         `${label}: rate limited or quota exhausted (HTTP 429). ${detail} Wait a moment and try again.`,
         "rate_limited",
@@ -256,6 +282,146 @@ export function decodeUncensoredTokensError(config: ProviderConfig, status: numb
     default:
       return decodeOpenAIHttpError(status, bodyText, label);
   }
+}
+
+export function annotateModelsWithEntitlements(models: ModelInfo[], entitlements?: UtEntitlements): ModelInfo[] {
+  const hasPaid = entitlements ? entitlements.hasPaidAccess : true;
+  const freeQuotaExhausted = entitlements ? entitlements.freeQuota.tokensRemainingToday <= 0 && !hasPaid : false;
+  const annotated = models.map((model) => {
+    const isFree = Boolean(model.isFree);
+    if (!isFree && !hasPaid) {
+      return { ...model, locked: true, lockReason: "subscription_required" as const };
+    }
+    if (isFree && freeQuotaExhausted) {
+      return { ...model, locked: true, lockReason: "quota_exhausted" as const };
+    }
+    return { ...model, locked: false, lockReason: undefined };
+  });
+  return annotated.sort((a, b) => {
+    const af = a.isFree ? 0 : 1;
+    const bf = b.isFree ? 0 : 1;
+    if (af !== bf) return af - bf;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function mapUtEntitlementsPayload(raw: unknown): UtEntitlements | undefined {
+  if (!isRecord(raw)) return undefined;
+  const fq = isRecord(raw.free_quota) ? raw.free_quota : {};
+  const links = isRecord(raw.links) ? raw.links : {};
+  const subRaw = isRecord(raw.subscription) ? raw.subscription : null;
+  const plansRaw = Array.isArray(raw.plans) ? raw.plans : [];
+  return {
+    accountId: str(raw.account_id) ?? "",
+    username: str(raw.username) ?? "",
+    authMethod: str(raw.auth_method) ?? "token",
+    tier: str(raw.tier) ?? "free",
+    walletBalanceUsd: num(raw.wallet_balance_usd) ?? 0,
+    walletAvailableUsd: num(raw.wallet_available_usd) ?? 0,
+    hasPaidAccess: Boolean(raw.has_paid_access),
+    freeTierEnabled: raw.free_tier_enabled !== false,
+    subscription: subRaw
+      ? {
+          id: str(subRaw.id) ?? "",
+          planCode: str(subRaw.plan_code) ?? "",
+          planName: str(subRaw.plan_name) ?? "",
+          price: num(subRaw.price) ?? 0,
+          allowanceTokens: num(subRaw.allowance_tokens) ?? 0,
+          usedTokens: num(subRaw.used_tokens) ?? 0,
+          remainingTokens: num(subRaw.remaining_tokens) ?? 0,
+          remainingPercent: num(subRaw.remaining_percent) ?? 0,
+          periodEnd: str(subRaw.period_end) ?? "",
+          active: subRaw.active !== false,
+        }
+      : null,
+    freeQuota: {
+      dailyTokenLimit: num(fq.daily_token_limit) ?? 0,
+      tokensUsedToday: num(fq.tokens_used_today) ?? 0,
+      tokensRemainingToday: num(fq.tokens_remaining_today) ?? 0,
+      dailyRequestLimit: num(fq.daily_request_limit) ?? 0,
+      requestsUsedToday: num(fq.requests_used_today) ?? 0,
+      resetsAt: str(fq.resets_at) ?? "",
+    },
+    plans: plansRaw
+      .filter((item): item is Record<string, unknown> => isRecord(item))
+      .map((p) => ({
+        code: str(p.code) ?? "",
+        name: str(p.name) ?? "",
+        tagline: str(p.tagline) ?? "",
+        price: num(p.price) ?? 0,
+        coveredUsd: num(p.covered_usd) ?? 0,
+        allowanceTokens: num(p.allowance_tokens) ?? 0,
+        features: Array.isArray(p.features) ? p.features.filter((f): f is string => typeof f === "string") : [],
+      })),
+    links: {
+      subscribeUrl: str(links.subscribe_url) ?? "https://uncensoredtokens.com/#/subscription",
+      walletUrl: str(links.wallet_url) ?? "https://uncensoredtokens.com/#/wallet",
+      keysUrl: str(links.keys_url) ?? "https://uncensoredtokens.com/#/keys",
+    },
+  };
+}
+
+export async function fetchUtEntitlements(config: ProviderConfig): Promise<UtEntitlements> {
+  if (!config.apiKey || !config.apiKey.trim()) {
+    throw new ProviderError("No UncensoredTokens API key is configured.", "invalid_api_key", { status: 401 });
+  }
+  const base = normalizeBaseUrl(config.baseUrl || DEFAULT_UNCENSOREDTOKENS_BASE_URL);
+  const res = await fetch(`${base}/account/entitlements`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${config.apiKey.trim()}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw decodeUncensoredTokensError(config, res.status, text);
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ProviderError("UncensoredTokens returned invalid JSON for entitlements.", "provider_error", { status: 502 });
+  }
+  const parsed = mapUtEntitlementsPayload(json);
+  if (!parsed) {
+    throw new ProviderError("UncensoredTokens returned an unexpected entitlements payload.", "provider_error", { status: 502 });
+  }
+  return parsed;
+}
+
+export async function createUtHandoffUrl(
+  config: ProviderConfig,
+  target: "subscription" | "wallet" | "keys" | "dashboard",
+  model?: string,
+): Promise<UtHandoffResult> {
+  if (!config.apiKey || !config.apiKey.trim()) {
+    throw new ProviderError("No UncensoredTokens API key is configured.", "invalid_api_key", { status: 401 });
+  }
+  const base = normalizeBaseUrl(config.baseUrl || DEFAULT_UNCENSOREDTOKENS_BASE_URL);
+  const res = await fetch(`${base}/account/handoff`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ target, model: model ?? "" }),
+    redirect: "error",
+    signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw decodeUncensoredTokensError(config, res.status, text);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ProviderError("UncensoredTokens returned invalid JSON for handoff.", "provider_error", { status: 502 });
+  }
+  if (!isRecord(parsed) || !str(parsed.url) || !str(parsed.expires_at)) {
+    throw new ProviderError("UncensoredTokens returned an invalid handoff link.", "provider_error", { status: 502 });
+  }
+  return { url: str(parsed.url)!, expiresAt: str(parsed.expires_at)! };
 }
 
 export async function testUncensoredTokens(config: ProviderConfig): Promise<ProviderTestResult> {

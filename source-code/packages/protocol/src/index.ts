@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const UNCENSOREDCODE_VERSION = "1.0.2";
+export const UNCENSOREDCODE_VERSION = "1.0.3";
 export const DEFAULT_DAEMON_PORT = 4096;
 export const DEFAULT_UNCENSOREDTOKENS_BASE_URL = "https://uncensoredtokens.com/api/v1";
 export const UNCENSOREDTOKENS_CATALOG_URL = "https://uncensoredtokens.com/api/v1/catalog/models";
@@ -247,8 +247,94 @@ export interface ModelInfo {
   outputPrice?: number;
   capabilities: ModelCapabilities;
   privacy?: ModelPrivacy;
+  isFree?: boolean;
+  privacyTier?: "tee" | "zdr" | "free";
+  locked?: boolean;
+  lockReason?: "subscription_required" | "quota_exhausted";
   description?: string;
   tags?: string[];
+}
+
+export interface UtFreeQuota {
+  dailyTokenLimit: number;
+  tokensUsedToday: number;
+  tokensRemainingToday: number;
+  dailyRequestLimit: number;
+  requestsUsedToday: number;
+  resetsAt: string;
+}
+
+export interface UtPlanSummary {
+  code: string;
+  name: string;
+  tagline: string;
+  price: number;
+  coveredUsd: number;
+  allowanceTokens: number;
+  features: string[];
+}
+
+export interface UtEntitlements {
+  accountId: string;
+  username: string;
+  authMethod: string;
+  tier: string;
+  walletBalanceUsd: number;
+  walletAvailableUsd: number;
+  hasPaidAccess: boolean;
+  freeTierEnabled: boolean;
+  subscription?: {
+    id: string;
+    planCode: string;
+    planName: string;
+    price: number;
+    allowanceTokens: number;
+    usedTokens: number;
+    remainingTokens: number;
+    remainingPercent: number;
+    periodEnd: string;
+    active: boolean;
+  } | null;
+  freeQuota: UtFreeQuota;
+  plans: UtPlanSummary[];
+  links: {
+    subscribeUrl: string;
+    walletUrl: string;
+    keysUrl: string;
+  };
+}
+
+export interface UtConnectStartResult {
+  flowId: string;
+  mode: "pkce" | "device";
+  authorizeUrl: string;
+  userCode?: string;
+  expiresAt: string;
+  intervalSec?: number;
+}
+
+export interface UtConnectStatusResult {
+  flowId: string;
+  status: "pending" | "completed" | "failed" | "expired";
+  providerId?: string;
+  accountId?: string;
+  username?: string;
+  hasSignInKey?: boolean;
+  error?: string;
+}
+
+export interface UtSignInKeyResult {
+  providerId: string;
+  hasKey: boolean;
+  masked?: string;
+  key?: string;
+  authMethod?: string;
+  username?: string;
+}
+
+export interface UtHandoffResult {
+  url: string;
+  expiresAt: string;
 }
 
 export interface ModelListResult {

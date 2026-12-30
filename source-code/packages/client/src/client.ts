@@ -42,6 +42,11 @@ import {
   type UpdateCheckResponse,
   type UpdateSessionInput,
   type UsageResponse,
+  type UtConnectStartResult,
+  type UtConnectStatusResult,
+  type UtEntitlements,
+  type UtHandoffResult,
+  type UtSignInKeyResult,
 } from "@uncensoredcode/protocol";
 import { UncensoredCodeApiError, errorMessage, isAbortError } from "./errors.ts";
 import { SseParser } from "./sse.ts";
@@ -516,6 +521,36 @@ export class UncensoredCodeClient {
 
   async cancelChatGptAuth(flowId: string): Promise<ChatGptAuthFlowResponse> {
     return this.request<ChatGptAuthFlowResponse>("POST", `/v1/auth/chatgpt/${encodeURIComponent(flowId)}/cancel`, { body: {} });
+  }
+
+  async startUtConnect(input: { mode?: "pkce" | "device"; clientLabel?: string; baseUrl?: string } = {}): Promise<UtConnectStartResult> {
+    return this.request<UtConnectStartResult>("POST", "/v1/ut/connect/start", { body: input });
+  }
+
+  async utConnectStatus(flowId: string): Promise<UtConnectStatusResult> {
+    return this.request<UtConnectStatusResult>("GET", `/v1/ut/connect/status?id=${encodeURIComponent(flowId)}`);
+  }
+
+  async utEntitlements(providerId: string, refresh = false): Promise<UtEntitlements> {
+    return this.request<UtEntitlements>(
+      "GET",
+      `/v1/ut/entitlements?providerId=${encodeURIComponent(providerId)}${refresh ? "&refresh=1" : ""}`,
+    );
+  }
+
+  async utHandoff(
+    providerId: string,
+    target: "subscription" | "wallet" | "keys" | "dashboard",
+    model?: string,
+  ): Promise<UtHandoffResult> {
+    return this.request<UtHandoffResult>("POST", "/v1/ut/handoff", { body: { providerId, target, model } });
+  }
+
+  async utSignInKey(providerId: string, reveal = false): Promise<UtSignInKeyResult> {
+    return this.request<UtSignInKeyResult>(
+      "GET",
+      `/v1/ut/signin-key?providerId=${encodeURIComponent(providerId)}${reveal ? "&reveal=1" : ""}`,
+    );
   }
 
   async listSkills(workspace?: string): Promise<SkillsResponse> {

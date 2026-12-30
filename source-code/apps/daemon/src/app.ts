@@ -27,7 +27,7 @@ import {
   type UsageResponse,
 } from "@uncensoredcode/protocol";
 import { EngineError, UncensoredCodeEngine, checkForUpdate, type EngineOptions } from "@uncensoredcode/core";
-import { ZodError } from "zod";
+import { ZodError, z } from "zod";
 
 export interface DaemonOptions {
   homeDir?: string;
@@ -406,6 +406,42 @@ export async function createDaemon(options: DaemonOptions = {}): Promise<DaemonH
         const input = updateConfigSchema.parse(await readJsonBody(request));
         engine.updateConfig(input);
         return jsonResponse(engine.getConfig(), 200, cors);
+      }
+    }
+
+    if (resource === "ut") {
+      const noStoreCors = { ...cors, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+      if (rest.length === 3 && id === "connect" && action === "start" && method === "POST") {
+        const schema = z.object({
+          mode: z.enum(["pkce", "device"]).optional(),
+          clientLabel: z.string().trim().min(1).max(64).optional(),
+          baseUrl: z.string().trim().url().max(256).optional(),
+        });
+        const body = schema.parse(await readJsonBody(request));
+        return jsonResponse(await engine.startUtConnect(body), 201, noStoreCors);
+      }
+      if (rest.length === 3 && id === "connect" && action === "status" && method === "GET") {
+        const flowId = z.string().uuid().parse(url.searchParams.get("id") ?? "");
+        return jsonResponse(await engine.getUtConnectStatus(flowId), 200, noStoreCors);
+      }
+      if (rest.length === 2 && id === "entitlements" && method === "GET") {
+        const providerId = z.string().trim().min(1).max(128).parse(url.searchParams.get("providerId") ?? "");
+        const refresh = url.searchParams.get("refresh") === "1";
+        return jsonResponse(await engine.getUtEntitlements(providerId, refresh), 200, noStoreCors);
+      }
+      if (rest.length === 2 && id === "handoff" && method === "POST") {
+        const schema = z.object({
+          providerId: z.string().trim().min(1).max(128),
+          target: z.enum(["subscription", "wallet", "keys", "dashboard"]).default("subscription"),
+          model: z.string().trim().max(120).regex(/^[a-zA-Z0-9._:/-]*$/).optional(),
+        });
+        const body = schema.parse(await readJsonBody(request));
+        return jsonResponse(await engine.createUtHandoff(body.providerId, body.target, body.model), 201, noStoreCors);
+      }
+      if (rest.length === 2 && id === "signin-key" && method === "GET") {
+        const providerId = z.string().trim().min(1).max(128).parse(url.searchParams.get("providerId") ?? "");
+        const reveal = url.searchParams.get("reveal") === "1";
+        return jsonResponse(await engine.getUtSignInKey(providerId, reveal), 200, noStoreCors);
       }
     }
 
