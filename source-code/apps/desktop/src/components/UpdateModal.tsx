@@ -93,11 +93,11 @@ export function UpdateModal({
       }
     >
       {update.available && update.notes ? (
-        <div className="update-notes" style={{ whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.5, color: "var(--ink-secondary)", maxHeight: 240, overflowY: "auto" }}>
+        <div className="update-notes" style={{ whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.5, color: "var(--text-muted)", maxHeight: 240, overflowY: "auto" }}>
           {update.notes}
         </div>
       ) : (
-        <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-secondary)" }}>
+        <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--text-muted)" }}>
           {update.available
             ? preferred
               ? `Download ${preferred.name} to upgrade from ${currentLabel} to ${latestLabel}.`

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_CONFIG, UNCENSOREDCODE_VERSION, type ProviderConfig, type UncensoredCodeEvent } from "@uncensoredcode/protocol";
-import { UncensoredCodeEngine, type CreateProviderInput } from "../src";
+import { UncensoredCodeEngine, type CreateProviderInput, type StepLimits } from "../src";
 import { forceRemoveDir } from "../src/checkpoints";
 import { normalizeSessionRecord } from "../src/store";
 import {
@@ -32,11 +32,12 @@ function fakeConfig(id: string): ProviderConfig {
   };
 }
 
-async function setupFake(options: FakeAdapterOptions, id = "fake") {
+async function setupFake(options: FakeAdapterOptions, id = "fake", stepLimits?: Partial<StepLimits>) {
   const adapters = new Map<string, FakeAdapter>();
   adapters.set(id, createFakeAdapter(fakeConfig(id), options));
   const context = await setupEngine({
     providerFactory: (config) => adapters.get(config.id) ?? createFakeAdapter(config, { steps: [] }),
+    ...(stepLimits ? { stepLimits } : {}),
   });
   await addFakeProvider(context.engine, "Fake Provider", { id });
   return { ...context, adapters, adapter: adapters.get(id)! };
@@ -1286,17 +1287,54 @@ describe("engine sessions and agent loop", () => {
     }
   });
 
-  test("build mode stops at the safety ceiling when the model keeps making distinct tool calls", async () => {
+  test("build mode wraps up without tools at the step ceiling instead of failing", async () => {
     let calls = 0;
-    const ctx = await setupFake({
-      steps: () => {
-        calls += 1;
-        if (calls <= 150) {
+    const ctx = await setupFake(
+      {
+        steps: (request) => {
+          calls += 1;
+          if (request.tools && request.tools.length === 0) {
+            return { text: "Step limit reached. I read 5 lines of README.md; nothing else remains." };
+          }
           return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: ((calls - 1) % 40) + 1, limit: 1 }) }] };
-        }
-        return { text: "unreachable" };
+        },
       },
-    });
+      "fake",
+      { build: 5 },
+    );
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "loop for a long time" });
+      await ctx.engine.waitForIdle(session.id, 60000);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("idle");
+      expect(final.messages.at(-1)?.content).toContain("Step limit reached");
+      expect(ctx.adapter.callCount()).toBe(6);
+      expect(ctx.adapter.requests[5]?.tools).toEqual([]);
+      expect(ctx.adapter.requests[5]?.messages.at(-1)?.content).toContain("Step budget reached");
+      expect(final.messages.filter((m) => m.role === "tool")).toHaveLength(5);
+      expect(eventsOfType(ctx.events, "run.completed")[0]?.status).toBe("completed");
+      expect(eventsOfType(ctx.events, "error")).toHaveLength(0);
+      expect(eventsOfType(ctx.events, "notice").some((event) => event.message.includes("Step budget reached"))).toBe(true);
+      expect(eventsOfType(ctx.events, "notice").some((event) => event.message.includes("Research budget reached"))).toBe(false);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("build mode hard-stops at the step ceiling if the model ignores the wrap-up request", async () => {
+    let calls = 0;
+    const ctx = await setupFake(
+      {
+        steps: () => {
+          calls += 1;
+          return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: calls, limit: 1 }) }] };
+        },
+      },
+      "fake",
+      { build: 3 },
+    );
     try {
       writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
@@ -1304,9 +1342,9 @@ describe("engine sessions and agent loop", () => {
       await ctx.engine.waitForIdle(session.id, 60000);
       const final = ctx.engine.getSession(session.id);
       expect(final.status).toBe("error");
-      expect(final.lastError).toContain("step budget (100)");
-      expect(ctx.adapter.callCount()).toBe(100);
-      expect(final.messages.filter((m) => m.role === "tool")).toHaveLength(100);
+      expect(final.lastError).toContain("step limit (3) and did not finish the wrap-up request");
+      expect(ctx.adapter.callCount()).toBe(4);
+      expect(final.messages.filter((m) => m.role === "tool")).toHaveLength(3);
       expect(eventsOfType(ctx.events, "error").some((event) => event.code === "step_limit")).toBe(true);
     } finally {
       await ctx.cleanup();

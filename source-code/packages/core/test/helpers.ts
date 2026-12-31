@@ -8,7 +8,7 @@ import {
   type ProviderAdapter,
   type ProviderStreamEvent,
 } from "@uncensoredcode/providers";
-import { UncensoredCodeEngine, type SecretStore, type WebTransport } from "../src";
+import { UncensoredCodeEngine, type SecretStore, type StepLimits, type WebTransport } from "../src";
 
 export class MemorySecretStore implements SecretStore {
   values = new Map<string, string>();
@@ -221,6 +221,7 @@ export async function setupEngine(options: {
   seedMock?: boolean;
   webTransport?: WebTransport;
   verificationGate?: boolean;
+  stepLimits?: Partial<StepLimits>;
 } = {}): Promise<TestContext> {
   const root = options.root ?? mkdtempSync(path.join(os.tmpdir(), "uncensoredcode-core-"));
   const home = path.join(root, "home");
@@ -243,6 +244,7 @@ export async function setupEngine(options: {
     providerFactory: options.providerFactory,
     webTransport: options.webTransport,
     verificationGate: options.verificationGate ?? false,
+    ...(options.stepLimits ? { stepLimits: options.stepLimits } : {}),
   });
   engine.onEvent((event) => events.push(event));
   await engine.init();
@@ -311,7 +313,7 @@ export function fakeConfigStub(id = "fake"): ProviderConfig {
 export async function setupFakeEngine(
   options: FakeAdapterOptions,
   id = "fake",
-  setup: { git?: boolean; files?: Record<string, string>; verificationGate?: boolean } = {},
+  setup: { git?: boolean; files?: Record<string, string>; verificationGate?: boolean; stepLimits?: Partial<StepLimits> } = {},
 ): Promise<TestContext & { adapter: FakeAdapter; adapters: Map<string, FakeAdapter> }> {
   const adapters = new Map<string, FakeAdapter>();
   adapters.set(id, createFakeAdapter(fakeConfigStub(id), options));
@@ -320,6 +322,7 @@ export async function setupFakeEngine(
     git: setup.git,
     files: setup.files,
     verificationGate: setup.verificationGate,
+    ...(setup.stepLimits ? { stepLimits: setup.stepLimits } : {}),
   });
   await addFakeProvider(context.engine, "Fake Provider", { id });
   return { ...context, adapters, adapter: adapters.get(id)! };

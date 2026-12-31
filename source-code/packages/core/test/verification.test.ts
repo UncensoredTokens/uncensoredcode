@@ -129,4 +129,45 @@ describe("build verification gate", () => {
       await ctx.cleanup();
     }
   });
+
+  test("step wrap-up takes priority over a pending verification nudge and asks for remaining verification in the summary", async () => {
+    const ctx = await setupFakeEngine(
+      {
+        steps: (request) => {
+          if (request.tools && request.tools.length === 0) {
+            return { text: "Wrote w.txt. Verification is still needed." };
+          }
+          const tools = request.messages.filter((message) => message.role === "tool");
+          if (!tools.some((message) => message.toolName === "write")) {
+            return { toolCalls: [{ name: "write", arguments: '{"path":"w.txt","content":"ok"}' }] };
+          }
+          return { text: "Done without verification." };
+        },
+      },
+      "fake",
+      { verificationGate: true, stepLimits: { build: 1 } },
+    );
+    try {
+      ctx.engine.updateConfig({ permissions: { write: "allow" } });
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "Create w.txt", mode: "build" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("idle");
+      expect(final.messages.at(-1)?.content).toBe("Wrote w.txt. Verification is still needed.");
+      expect(ctx.adapter.callCount()).toBe(2);
+      expect(ctx.adapter.requests[1]?.tools).toEqual([]);
+      const wrapNudge = ctx.adapter.requests[1]?.messages.at(-1)?.content ?? "";
+      expect(wrapNudge).toContain("Step budget reached");
+      expect(wrapNudge).toContain("verification still needed");
+      expect(
+        ctx.adapter.requests.some((request) =>
+          request.messages.some((message) => message.role === "user" && message.content.includes("Verification is required before finishing")),
+        ),
+      ).toBe(false);
+      expect(final.subagents).toHaveLength(0);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 });

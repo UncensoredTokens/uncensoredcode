@@ -162,7 +162,7 @@ import {
   buildSystemPrompt,
   type SwarmTaskSpec,
 } from "./prompt";
-import { PLAN_STEP_BUDGET } from "./prompts/plan";
+import { PLAN_STEP_BUDGET, isPlanSmallTalk } from "./prompts/plan";
 import { buildVerifierSystemPrompt } from "./prompts/verifier";
 import {
   FallbackSecretStore,
@@ -205,6 +205,7 @@ import {
   type RunSwarmInput,
   type SecretStore,
   type SessionRecord,
+  type StepLimits,
   type SubagentRecord,
   type UndoneRecord,
   type UpdateConfigInput,
@@ -337,16 +338,54 @@ function describeCheckpoint(label: string): string {
 }
 
 const MAX_VERIFICATION_FAILURES = 3;
-/** Safety ceiling for the agent loop. Plan mode uses the tighter PLAN_STEP_BUDGET. */
-const MAX_BUILD_STEPS = 100;
-const MAX_SUBAGENT_STEPS = 40;
-const MAX_SWARM_WORKER_STEPS = 100;
+/**
+ * Default safety ceilings for the agent loop. Plan mode is sized for very large
+ * (1M-context) research sessions; genuine runaway loops are caught by the
+ * repeated-tool guard and the final wrap-up request before any ceiling matters.
+ */
+const DEFAULT_STEP_LIMITS: StepLimits = {
+  plan: PLAN_STEP_BUDGET,
+  build: 200,
+  subagent: 100,
+  planSubagent: 200,
+  swarmWorker: 200,
+};
 /** A tool batch that repeats this many times as part of a short cycle is treated as a loop. */
 const TOOL_LOOP_REPEATS = 3;
 const TOOL_LOOP_MAX_CYCLE = 3;
 
-function stepLimitForMode(mode: Mode): number {
-  return mode === "plan" ? PLAN_STEP_BUDGET : MAX_BUILD_STEPS;
+type WrapUpReason = "step_limit" | "tool_loop";
+interface WrapUpState {
+  reason: WrapUpReason;
+  message: string;
+}
+
+function resolveStepLimits(overrides: Partial<StepLimits> | undefined): StepLimits {
+  const pick = (value: number | undefined, fallback: number) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : fallback;
+  return {
+    plan: pick(overrides?.plan, DEFAULT_STEP_LIMITS.plan),
+    build: pick(overrides?.build, DEFAULT_STEP_LIMITS.build),
+    subagent: pick(overrides?.subagent, DEFAULT_STEP_LIMITS.subagent),
+    planSubagent: pick(overrides?.planSubagent, DEFAULT_STEP_LIMITS.planSubagent),
+    swarmWorker: pick(overrides?.swarmWorker, DEFAULT_STEP_LIMITS.swarmWorker),
+  };
+}
+
+/** Tools offered during the final wrap-up request: Plan mode may only submit the plan. */
+function wrapUpToolsForMode(mode: Mode) {
+  return toolDefinitionsForNames(mode === "plan" ? ["submit_plan"] : []);
+}
+
+function wrapUpNudgeFor(mode: Mode, reason: WrapUpReason): string {
+  if (mode === "plan") {
+    return reason === "step_limit"
+      ? "Research budget reached. Stop investigating now: do not call read, glob, grep, web_search, web_fetch, or subagent. Using everything you have already learned, present your final plan now by calling submit_plan once, with the key findings, risks, and open questions captured in the plan itself."
+      : "You are repeating the same tool calls without making progress. Stop investigating now. Using everything you have already learned, present your final plan now by calling submit_plan once, with the key findings, risks, and open questions captured in the plan itself.";
+  }
+  return reason === "step_limit"
+    ? "Step budget reached. Stop calling tools now. Summarize what you have completed, what remains, and any verification still needed."
+    : "You are repeating the same tool calls without making progress. Stop calling tools now. Summarize what you have completed, what remains, and any verification still needed.";
 }
 
 function toolBatchSignature(calls: ToolCall[]): string {
@@ -443,9 +482,11 @@ export class UncensoredCodeEngine {
   private chatGptFetch: ChatGptFetch = (input, init) => globalThis.fetch(input, init);
   private chatGptHostId?: string;
   private verificationGate = true;
+  private stepLimits: StepLimits;
 
   constructor(options: EngineOptions = {}) {
     this.options = options;
+    this.stepLimits = resolveStepLimits(options.stepLimits);
   }
 
   async init(): Promise<void> {
@@ -2266,7 +2307,12 @@ export class UncensoredCodeEngine {
   private buildContext(session: SessionRecord): { messages: ChatMessage[]; tools: ChatTool[] } {
     const mode: "build" | "plan" = session.mode === "plan" ? "plan" : "build";
     const tools = toolDefinitionsForMode(mode);
-    const messages: ChatMessage[] = [{ role: "system", content: this.withSessionSkills(session, buildSystemPrompt(mode, session.workspace, session.plan)) }];
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content: this.withSessionSkills(session, buildSystemPrompt(mode, session.workspace, session.plan, mode === "plan" ? this.stepLimits.plan : undefined)),
+      },
+    ];
     const hasCompaction = session.compactedUpTo > 0 && session.compactions.length > 0;
     if (hasCompaction) {
       const summary = session.compactions[session.compactions.length - 1].summary;
@@ -2552,24 +2598,40 @@ export class UncensoredCodeEngine {
     let verificationNudge: string | undefined;
     let steps = 0;
     const toolHistory: string[] = [];
+    const stepLimit = run.mode === "plan" ? this.stepLimits.plan : this.stepLimits.build;
+    // Pure greetings/thanks never need project tools, so they cannot start a tool loop.
+    const smallTalk = run.mode === "plan" && isPlanSmallTalk(userText);
+    let wrapUp: WrapUpState | undefined;
+    let wrapUpAttempted = false;
     this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, title: truncateText(userText.replace(/\s+/g, " ").trim(), 80) });
     try {
       // Keep going until the model stops calling tools, the run is cancelled, an error
-      // ends the run, or the step budget / repeated-tool guard stops a runaway loop.
+      // ends the run, or the step ceiling / repeated-tool guard triggers a final wrap-up
+      // request that asks the model to present its plan (or summary) with what it has.
       for (;;) {
         if (run.cancelled || signal.aborted) {
           runStatus = "cancelled";
           break;
         }
-        const stepLimit = stepLimitForMode(run.mode);
-        if (steps >= stepLimit) {
-          throw new EngineError(
-            `Stopped after ${steps} steps: the model did not finish within this turn's step budget (${stepLimit}). Send a more specific request or try again.`,
-            "step_limit",
-            409,
+        if (!wrapUp && steps >= stepLimit) {
+          wrapUp = {
+            reason: "step_limit",
+            message: `Stopped after ${steps} steps: the model reached this turn's step limit (${stepLimit}) and did not finish the wrap-up request.`,
+          };
+          this.emitNotice(
+            session.id,
+            "info",
+            run.mode === "plan"
+              ? "Research budget reached — asking the model to wrap up with what it has found."
+              : "Step budget reached — asking the model to wrap up with a summary of the work.",
+            run.runId,
           );
         }
-        steps += 1;
+        if (wrapUp && wrapUpAttempted) {
+          throw new EngineError(wrapUp.message, wrapUp.reason, 409);
+        }
+        if (wrapUp) wrapUpAttempted = true;
+        else steps += 1;
         const provider = this.providers.get(session.providerId);
         if (!provider) {
           throw new EngineError(`Provider "${session.providerId}" is no longer configured. Choose another provider for this session.`, "provider_not_found", 400);
@@ -2622,18 +2684,26 @@ export class UncensoredCodeEngine {
           break;
         }
         const context = this.buildContext(session);
-        if (verificationNudge) {
+        if (verificationNudge && !wrapUp) {
           context.messages.push({ role: "user", content: verificationNudge });
           verificationNudge = undefined;
         }
-        const requestEstimate = estimateContextTokens(context.messages, context.tools);
+        if (wrapUp) {
+          context.messages.push({ role: "user", content: wrapUpNudgeFor(run.mode, wrapUp.reason) });
+        }
+        const offeredTools = wrapUp
+          ? wrapUpToolsForMode(run.mode)
+          : smallTalk
+            ? toolDefinitionsForNames([])
+            : context.tools;
+        const requestEstimate = estimateContextTokens(context.messages, offeredTools);
         if (session.contextTokens !== requestEstimate) {
           session.contextTokens = requestEstimate;
           session.updatedAt = nowIso();
           this.save(session);
           this.emitSessionUpdated(session, run.runId);
         }
-        const request = this.withReasoning({ model: session.modelId, messages: context.messages, tools: context.tools }, session, thinkingSupported);
+        const request = this.withReasoning({ model: session.modelId, messages: context.messages, tools: offeredTools }, session, thinkingSupported);
         const messageId = newId("msg");
         this.emit({ type: "message.started", sessionId: session.id, runId: run.runId, messageId, role: "assistant" });
         let text = "";
@@ -2713,19 +2783,23 @@ export class UncensoredCodeEngine {
           .map(([, call]) => ({ id: call.id || newId("call"), name: call.name.trim(), arguments: call.arguments }))
           .filter((call) => call.name.length > 0);
         let loopError: EngineError | undefined;
-        if (calls.length > 0) {
+        if (calls.length > 0 && !wrapUp) {
           toolHistory.push(toolBatchSignature(calls));
           const cycle = repeatedToolCycle(toolHistory);
           if (cycle > 0) {
             loopError = new EngineError(
               cycle === 1
-                ? `Stopped: the model repeated the same tool call ${TOOL_LOOP_REPEATS} times in a row without making progress. Send a more specific request or try again.`
-                : `Stopped: the model repeated a cycle of ${cycle} tool calls ${TOOL_LOOP_REPEATS} times without making progress. Send a more specific request or try again.`,
+                ? `The model repeated the same tool call ${TOOL_LOOP_REPEATS} times in a row without making progress.`
+                : `The model repeated a cycle of ${cycle} tool calls ${TOOL_LOOP_REPEATS} times without making progress.`,
               "tool_loop",
               409,
             );
           }
         }
+        // The final wrap-up request may only submit the plan (Plan mode) or answer
+        // in prose; any further tool call means the model ignored the wrap-up.
+        const wrapUpViolation = wrapUp !== undefined && calls.some((call) => !(run.mode === "plan" && call.name === "submit_plan"));
+        const fatalError = loopError ?? (wrapUp && wrapUpViolation ? new EngineError(wrapUp.message, wrapUp.reason, 409) : undefined);
         if (usage) {
           usage = this.finalizeStepUsage(usage, providerMeta, modelInfo, {
             provider,
@@ -2738,10 +2812,10 @@ export class UncensoredCodeEngine {
         if (providerMeta) providerMeta = { ...providerMeta, finishReason: providerMeta.finishReason ?? finishReason };
         const assistantMessage: Message = { id: messageId, role: "assistant", content: text, createdAt: nowIso() };
         if (reasoning) assistantMessage.reasoning = reasoning;
-        // On a detected loop the repeated tool calls are not executed or stored; the
-        // step's usage is still billed and any prose is kept as an incomplete reply.
-        if (calls.length > 0 && !loopError) assistantMessage.toolCalls = calls;
-        if (loopError) assistantMessage.interrupted = "error";
+        // On a detected loop or rejected wrap-up the rejected tool calls are not
+        // executed or stored; usage is still billed and any prose is kept as incomplete.
+        if (calls.length > 0 && !fatalError) assistantMessage.toolCalls = calls;
+        if (fatalError) assistantMessage.interrupted = "error";
         assistantMessage.model = session.modelId;
         if (usage) assistantMessage.usage = deepClone(usage);
         if (providerMeta) assistantMessage.providerMeta = deepClone(providerMeta);
@@ -2762,9 +2836,14 @@ export class UncensoredCodeEngine {
         this.save(session);
         this.emit({ type: "message.completed", sessionId: session.id, runId: run.runId, message: deepClone(assistantMessage) });
         this.emitSessionUpdated(session, run.runId);
-        if (loopError) throw loopError;
+        if (loopError) {
+          wrapUp = { reason: "tool_loop", message: `Stopped: ${loopError.message}` };
+          this.emitNotice(session.id, "info", "Repeated tool calls detected — asking the model to wrap up with what it has found.", run.runId);
+          continue;
+        }
+        if (fatalError) throw fatalError;
         if (calls.length === 0) {
-          if (this.verificationGate && run.mode === "build" && run.verificationDirty && !run.verificationPassed) {
+          if (!wrapUp && this.verificationGate && run.mode === "build" && run.verificationDirty && !run.verificationPassed) {
             if ((run.verificationFailures ?? 0) >= MAX_VERIFICATION_FAILURES) {
               runStatus = "error";
               runError = `Verification failed after ${MAX_VERIFICATION_FAILURES} attempts. Resolve the verifier findings and run again.`;
@@ -3182,7 +3261,7 @@ export class UncensoredCodeEngine {
       const history: ChatMessage[] = [{ role: "user", content: `Execute this delegated task and report back:\n\n${record.task}` }];
       const allowed = new Set<string>(toolNames);
       const toolHistory: string[] = [];
-      const stepLimit = run.mode === "plan" ? PLAN_STEP_BUDGET : MAX_SUBAGENT_STEPS;
+      const stepLimit = run.mode === "plan" ? this.stepLimits.planSubagent : this.stepLimits.subagent;
       for (let step = 0; ; step++) {
         if (this.subagentStopped(run, control)) break;
         if (step >= stepLimit) {
@@ -4208,8 +4287,8 @@ export class UncensoredCodeEngine {
       const toolHistory: string[] = [];
       for (;;) {
         if (run.cancelled || signal.aborted) break;
-        if (steps >= MAX_SWARM_WORKER_STEPS) {
-          failure = `Worker stopped after ${MAX_SWARM_WORKER_STEPS} steps without finishing.`;
+        if (steps >= this.stepLimits.swarmWorker) {
+          failure = `Worker stopped after ${this.stepLimits.swarmWorker} steps without finishing.`;
           break;
         }
         steps += 1;

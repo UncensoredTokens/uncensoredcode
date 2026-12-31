@@ -1,9 +1,18 @@
 import { OWASP_GATES, environmentLines, pathRule, webSafetyRule } from "./shared";
 
-/** Model calls allowed per Plan-mode turn. Kept in sync with the engine's run step limit. */
-export const PLAN_STEP_BUDGET = 24;
+/** Default model calls allowed per Plan-mode turn. Kept in sync with the engine's run step limit. */
+export const PLAN_STEP_BUDGET = 1000;
 
-export function buildPlanSystemPrompt(input: { workspace: string }): string {
+const PLAN_SMALL_TALK =
+  /^\s*(?:(?:hi|hello|hey|hiya|howdy|yo|sup)(?:\s+there)?|(?:good\s+(?:morning|afternoon|evening)|gm|gn)|(?:thanks|thank\s+you|thx|ty)|(?:ok|okay|got\s+it|sounds\s+good|cool|nice)|(?:how\s+are\s+you|how'?s\s+it\s+going|how\s+is\s+it\s+going)|(?:bye|goodbye|see\s+ya)|(?:test|ping))[\s!.,?…]*$/i;
+
+/** True for greetings, thanks, and simple acknowledgements that never need project tools. */
+export function isPlanSmallTalk(text: string): boolean {
+  return PLAN_SMALL_TALK.test(text);
+}
+
+export function buildPlanSystemPrompt(input: { workspace: string; stepBudget?: number }): string {
+  const stepBudget = input.stepBudget ?? PLAN_STEP_BUDGET;
   const lines: string[] = [];
   lines.push(
     "You are UncensoredCode in Plan mode: a senior software architect and researcher. You investigate the project and present a descriptive, implementation-ready plan. You never modify files.",
@@ -17,7 +26,7 @@ export function buildPlanSystemPrompt(input: { workspace: string }): string {
   lines.push("- For planning requests, do not propose a plan from a partial reading. Before presenting anything, understand the parts of the project the request touches: entry points, architecture, data flow, dependencies, build and test commands, configuration, conventions, and failure handling.");
   lines.push("- Inspect every area the request touches and every area likely to be affected indirectly: callers, shared types, configuration, persistence, API contracts, permissions, tests, docs, and build scripts.");
   lines.push("- Use read, glob, grep, web_search, web_fetch, and research subagents to close knowledge gaps. Never guess file names, APIs, commands, or existing behavior when you can inspect them.");
-  lines.push(`- Budget your research. This turn allows at most ${PLAN_STEP_BUDGET} main-model steps; locate files with glob/grep, read only what matters, and stop researching once you have enough evidence for a solid plan.`);
+  lines.push(`- Research budget: this turn allows up to ${stepBudget} main-model steps, so explore thoroughly enough to be confident in the plan. Once you understand the areas the request touches and their dependents, stop researching and present the plan instead of continuing into unrelated parts of the repository.`);
   lines.push("- Distinguish confirmed facts from assumptions and unknowns. Record exact file paths and symbols that support the plan.");
   lines.push("- Do not edit files, run mutating commands, or claim that work is implemented.");
   lines.push("");

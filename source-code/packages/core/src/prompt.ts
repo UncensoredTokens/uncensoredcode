@@ -32,8 +32,8 @@ export function formatPlanForPrompt(plan: Plan): string {
   return lines.join("\n");
 }
 
-export function buildSystemPrompt(mode: "build" | "plan", workspace: string, plan?: Plan): string {
-  if (mode === "plan") return `${PLAN_MODE_MARKER}\n${buildPlanSystemPrompt({ workspace })}`;
+export function buildSystemPrompt(mode: "build" | "plan", workspace: string, plan?: Plan, planStepBudget?: number): string {
+  if (mode === "plan") return `${PLAN_MODE_MARKER}\n${buildPlanSystemPrompt({ workspace, ...(planStepBudget !== undefined ? { stepBudget: planStepBudget } : {}) })}`;
   return buildBuildSystemPrompt({ workspace, ...(plan ? { plan: formatPlanForPrompt(plan) } : {}) });
 }
 

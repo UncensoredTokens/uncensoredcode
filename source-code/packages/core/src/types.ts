@@ -29,6 +29,20 @@ export interface SecretStore {
   delete(id: string): Promise<void>;
 }
 
+/** Per-turn model step safety ceilings. Each value must be a positive integer. */
+export interface StepLimits {
+  /** Plan mode main-model steps (default 1000). */
+  plan: number;
+  /** Build mode main-model steps (default 200). */
+  build: number;
+  /** Subagent steps in Build mode (default 100). */
+  subagent: number;
+  /** Research subagent steps in Plan mode (default 200). */
+  planSubagent: number;
+  /** Swarm worker steps (default 200). */
+  swarmWorker: number;
+}
+
 export interface EngineOptions {
   homeDir?: string;
   secretStore?: SecretStore;
@@ -39,6 +53,8 @@ export interface EngineOptions {
   chatGptEndpoints?: Partial<ChatGptEndpoints>;
   chatGptFetch?: ChatGptFetch;
   verificationGate?: boolean;
+  /** Override any of the per-turn model step safety ceilings. */
+  stepLimits?: Partial<StepLimits>;
 }
 
 export interface CreateProviderInput {

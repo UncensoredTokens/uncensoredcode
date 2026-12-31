@@ -385,7 +385,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(4, 6, 12, 0.66);
+  background: var(--scrim);
   backdrop-filter: blur(4px);
   animation: fade-in 160ms var(--ease);
 }
@@ -2647,13 +2647,13 @@
   margin: 4px -24px -24px;
   padding: 11px 24px;
   border-top: 1px solid var(--border);
-  background: rgba(12, 14, 18, 0.94);
+  background: var(--bg-elevated);
   backdrop-filter: blur(8px);
 }
 
 .settings-savebar.is-dirty {
   border-top-color: var(--blue-border);
-  background: rgba(16, 20, 36, 0.96);
+  background: var(--blue-tint);
 }
 
 .settings-savebar-text {
@@ -2666,7 +2666,7 @@
 }
 
 .settings-savebar.is-dirty .settings-savebar-text {
-  color: #d3dcfc;
+  color: var(--blue-soft);
 }
 
 .settings-savebar-dot {
@@ -2863,7 +2863,7 @@
   align-items: center;
   padding: 34px 30px 26px;
   border-radius: 22px;
-  background: linear-gradient(180deg, rgba(22, 24, 30, 0.92), rgba(16, 18, 22, 0.96));
+  background: linear-gradient(180deg, var(--bg-elevated), var(--bg-panel));
   border: 1px solid var(--border-strong);
   box-shadow: 0 30px 80px rgba(16, 24, 40, 0.18);
   text-align: center;
@@ -3048,7 +3048,7 @@
   gap: 10px;
   padding: 12px 12px 12px 13px;
   border-radius: 12px;
-  background: rgba(22, 24, 30, 0.96);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--blue);
   box-shadow: var(--shadow-pop);
