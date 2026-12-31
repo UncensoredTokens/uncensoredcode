@@ -64,6 +64,10 @@ interface MountedTui {
   key: (name: string, modifiers?: { ctrl?: boolean; shift?: boolean; meta?: boolean }) => void;
 }
 
+function loaderPersonaName(frame: string): string | undefined {
+  return LOADER_PERSONAS.find((persona) => frame.includes(`${persona.name} ${persona.verb}`))?.name;
+}
+
 async function waitForIdle(tui: MountedTui, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1273,6 +1277,98 @@ describe("TUI smoke tests", () => {
     await tui.waitForText("Cancelling the current run");
     await waitForIdle(tui);
     expect(tui.daemon.requests.some((request) => request.method === "POST" && request.path.endsWith("/cancel"))).toBe(true);
+  }, 20000);
+
+  test("loader keeps one persona across planning and tool phases within a turn", async () => {
+    const handlers: FakeDaemonHandlers = {
+      onMessage: async (ctx) => {
+        ctx.emit({ type: "message.started", messageId: "p1", role: "assistant" });
+        await ctx.sleep(300);
+        ctx.emit({ type: "tool.started", toolCallId: "c1", name: "read", arguments: '{"path":"README.md"}', summary: "Read README.md" });
+        await ctx.sleep(300);
+        ctx.emit({ type: "tool.completed", toolCallId: "c1", name: "read", result: "hello", isError: false });
+        await ctx.sleep(300);
+        ctx.emit({ type: "message.completed", message: ctx.assistantMessage("p1", "Hello! How can I help?") });
+      },
+    };
+    const tui = await mountTui(handlers, { width: 110 });
+    await tui.waitForText("Things to try");
+    await tui.type("/plan");
+    tui.enter();
+    await tui.waitForText("Plan mode on");
+    await tui.type("hi");
+    tui.enter();
+    const planningFrame = await tui.waitForText("· planning");
+    const persona = loaderPersonaName(planningFrame);
+    expect(persona).toBeDefined();
+    const toolFrame = await tui.waitForText("· read");
+    expect(loaderPersonaName(toolFrame)).toBe(persona);
+    const backFrame = await tui.waitForText("· planning");
+    expect(loaderPersonaName(backFrame)).toBe(persona);
+    await waitForIdle(tui);
+  }, 20000);
+
+  test("stop shows progress and a second esc force-stops locally when the daemon never confirms", async () => {
+    const handlers: FakeDaemonHandlers = {
+      onMessage: async (ctx) => {
+        await ctx.deltas("stuck-msg", ["working on it…"], 2);
+        await ctx.sleep(350);
+        // The run keeps producing steps while the stop request is unanswered.
+        ctx.emit({ type: "message.started", sessionId: ctx.session.id, runId: ctx.runId, messageId: "stuck-next", role: "assistant" });
+        await ctx.sleep(900);
+        // Late events from the forced-stopped run must not revive the running state.
+        ctx.emit({ type: "message.started", sessionId: ctx.session.id, runId: ctx.runId, messageId: "stuck-late", role: "assistant" });
+        ctx.emit({ type: "message.delta", sessionId: ctx.session.id, runId: ctx.runId, messageId: "stuck-late", delta: "late text" });
+        await ctx.sleep(250);
+      },
+      onCancel: () => undefined,
+    };
+    const tui = await mountTui(handlers);
+    await tui.waitForText("Things to try");
+    await tui.type("stuck task");
+    tui.enter();
+    await tui.waitForText("working on it…");
+    tui.key("escape");
+    const stopping = await tui.waitForText("stopping run");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await tui.screen.renderOnce();
+    expect(tui.frame()).toContain("stopping run");
+    expect(stopping).toContain("force stop");
+    expect(stopping).toContain("Cancelling the current run");
+    expect(tui.daemon.requests.some((request) => request.method === "POST" && request.path.endsWith("/cancel"))).toBe(true);
+    tui.key("escape");
+    const forced = await tui.waitForText("Force-stopped the UI");
+    expect(forced).toContain("enter send");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await tui.screen.renderOnce();
+    const afterLateEvents = tui.frame();
+    expect(afterLateEvents).toContain("enter send");
+    expect(afterLateEvents).not.toContain("· running");
+    expect(afterLateEvents).not.toContain("late text");
+    await waitForIdle(tui);
+  }, 20000);
+
+  test("cancel settles the UI from session state when run.completed is never delivered", async () => {
+    const handlers: FakeDaemonHandlers = {
+      onMessage: async (ctx) => {
+        await ctx.deltas("quiet-msg", ["working on it…"], 2);
+        await ctx.sleep(2500);
+      },
+      onCancel: (session) => {
+        session.status = "idle";
+      },
+    };
+    const tui = await mountTui(handlers);
+    await tui.waitForText("Things to try");
+    await tui.type("quiet task");
+    tui.enter();
+    await tui.waitForText("working on it…");
+    tui.key("escape");
+    await tui.waitForText("stopping run");
+    await waitForIdle(tui, 5000);
+    const settled = tui.frame();
+    expect(settled).toContain("enter send");
+    expect(settled).not.toContain("stopping run");
   }, 20000);
 
   test("long streamed replies stay pinned to the bottom and page keys scroll the timeline", async () => {

@@ -1258,17 +1258,20 @@ describe("engine sessions and agent loop", () => {
     await expect(engine.sendMessage("x", { text: "hi" })).rejects.toMatchObject({ code: "not_initialized" });
   });
 
-  test("long tool loops run past the old 24-step cap with no step limit", async () => {
+  test("long tool loops run past the old 24-step cap within the safety ceiling", async () => {
     let calls = 0;
     const ctx = await setupFake({
       steps: () => {
         calls += 1;
-        if (calls <= 30) return { toolCalls: [{ name: "read", arguments: '{"path":"README.md"}' }] };
+        if (calls <= 30) {
+          // Each step reads a different line, so the repeated-tool guard sees progress.
+          return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: calls, limit: 1 }) }] };
+        }
         return { text: "Finished after 30 tool steps." };
       },
     });
     try {
-      writeFileSync(path.join(ctx.workspace, "README.md"), "hello\n", "utf8");
+      writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
       await ctx.engine.sendMessage(session.id, { text: "loop for a while" });
       await ctx.engine.waitForIdle(session.id, 60000);
@@ -1278,6 +1281,33 @@ describe("engine sessions and agent loop", () => {
       expect(eventsOfType(ctx.events, "run.completed")[0].status).toBe("completed");
       expect(eventsOfType(ctx.events, "notice").some((e) => e.message.includes("maximum of"))).toBe(false);
       expect(final.messages.filter((m) => m.role === "tool").length).toBe(30);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("build mode stops at the safety ceiling when the model keeps making distinct tool calls", async () => {
+    let calls = 0;
+    const ctx = await setupFake({
+      steps: () => {
+        calls += 1;
+        if (calls <= 150) {
+          return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: ((calls - 1) % 40) + 1, limit: 1 }) }] };
+        }
+        return { text: "unreachable" };
+      },
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "loop for a long time" });
+      await ctx.engine.waitForIdle(session.id, 60000);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("error");
+      expect(final.lastError).toContain("step budget (100)");
+      expect(ctx.adapter.callCount()).toBe(100);
+      expect(final.messages.filter((m) => m.role === "tool")).toHaveLength(100);
+      expect(eventsOfType(ctx.events, "error").some((event) => event.code === "step_limit")).toBe(true);
     } finally {
       await ctx.cleanup();
     }

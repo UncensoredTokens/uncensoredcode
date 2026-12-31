@@ -47,7 +47,7 @@ import {
 } from "./commands.ts";
 import { useTicker } from "./hooks.ts";
 import {
-  loaderSeed,
+  loaderTurnSeed,
   selectLoaderPersona,
   type LoaderPersona,
   type LoaderPhase,
@@ -94,6 +94,9 @@ const MODE_PLACEHOLDER: Record<Mode, string> = {
 };
 
 const ACTIVE_SWARM_STATUSES = new Set(["planning", "running", "integrating"]);
+const CANCEL_REQUEST_TIMEOUT_MS = 4000;
+const CANCEL_RECONCILE_START_MS = 700;
+const CANCEL_RECONCILE_MAX_MS = 4000;
 
 function sessionLooksBusy(session: Session): boolean {
   if (session.status === "running") return true;
@@ -118,6 +121,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [mode, setMode] = useState<Mode>("build");
   const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [reasoningActive, setReasoningActive] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -143,11 +147,14 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   const textareaRef = useRef<TextareaRenderable | null>(null);
   const scrollRef = useRef<ScrollBoxRenderable | null>(null);
   const sessionRef = useRef<Session | null>(null);
-  const timelineRef = useRef<TimelineItem[]>([]);
   const runningRef = useRef(false);
+  const cancellingRef = useRef(false);
+  const cancelReconcileRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const runEpochRef = useRef(0);
+  const ignoredRunIdRef = useRef<string | undefined>(undefined);
+  const forceStoppedSessionRef = useRef<string | undefined>(undefined);
   const runIdRef = useRef<string | undefined>(undefined);
   const pendingApprovalRef = useRef<ApprovalRequest | null>(null);
-  const planRef = useRef<Plan | undefined>(undefined);
   const modeRef = useRef<Mode>("build");
   const modalRef = useRef<ModalState>(null);
   const streamDownRef = useRef(false);
@@ -188,17 +195,48 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       cancelled = true;
     };
   }, [client, session?.providerId, session?.modelId]);
-  timelineRef.current = timeline;
-  planRef.current = plan;
   modalRef.current = modal;
   draftRef.current = draft;
   showReasoningRef.current = showReasoning;
   toolsExpandedRef.current = toolsExpanded;
 
-  const setRunningBoth = useCallback((value: boolean) => {
-    runningRef.current = value;
-    setRunning(value);
+  const clearCancelReconcile = useCallback(() => {
+    if (cancelReconcileRef.current) {
+      clearTimeout(cancelReconcileRef.current);
+      cancelReconcileRef.current = undefined;
+    }
   }, []);
+
+  const setRunningBoth = useCallback(
+    (value: boolean) => {
+      const wasRunning = runningRef.current;
+      runningRef.current = value;
+      setRunning(value);
+      // Events like message.started re-assert running for the same run; keep an
+      // in-flight stop request intact until the run ends or a new run begins.
+      if (!value || !wasRunning) {
+        runEpochRef.current += 1;
+        cancellingRef.current = false;
+        setCancelling(false);
+        clearCancelReconcile();
+      }
+    },
+    [clearCancelReconcile],
+  );
+
+  const clearTransientRunState = useCallback(() => {
+    setRunningBoth(false);
+    setStreaming(false);
+    setReasoningActive(false);
+    setCompacting(false);
+    setLastOutcome(undefined);
+    runIdRef.current = undefined;
+    if (pendingApprovalRef.current) {
+      resolvedApprovalsRef.current.add(pendingApprovalRef.current.id);
+      pendingApprovalRef.current = null;
+      setPendingApproval(null);
+    }
+  }, [setRunningBoth]);
 
   const configureMode = useCallback((next: Mode) => {
     modeRef.current = next;
@@ -253,7 +291,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       };
       sessionRef.current = safe;
       setSession(safe);
-      planRef.current = safe.plan;
       setPlan(safe.plan);
       if (options.syncMode) {
         const nextMode: Mode = safe.mode === "plan" ? "plan" : safe.mode === "swarm" ? "swarm" : "build";
@@ -335,15 +372,24 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         pushNotice("warning", "Wait for the current run to finish before editing a message.");
         return false;
       }
+      // Enter the running state before the request so run.started events that race
+      // ahead of the HTTP response do not bump the loader turn a second time.
+      const stoppedSessionId = forceStoppedSessionRef.current === current.id ? current.id : undefined;
+      forceStoppedSessionRef.current = undefined;
+      runIdRef.current = undefined;
+      loaderTurnRef.current += 1;
+      loaderCacheRef.current = undefined;
+      setLastOutcome(undefined);
+      setStreaming(false);
+      setReasoningActive(false);
+      setCompacting(false);
+      setRunningBoth(true);
+      const requestEpoch = runEpochRef.current;
       try {
         const response = await client.editMessage(current.id, messageId, text);
-        if (sessionRef.current?.id !== current.id) return true;
-        runIdRef.current = response.runId;
-        setLastOutcome(undefined);
-        setStreaming(false);
-        setReasoningActive(false);
-        setCompacting(false);
-        setRunningBoth(true);
+        // The user may have stopped or replaced this run while the request was in flight.
+        if (sessionRef.current?.id !== current.id || runEpochRef.current !== requestEpoch) return true;
+        if (runningRef.current) runIdRef.current = response.runId;
         const edited = [...response.session.messages].reverse().find((message) => message.role === "user" && message.content === text.trim());
         if (edited) {
           setTimeline((previous) => {
@@ -357,6 +403,11 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         if (streamDownRef.current) refreshSession(current.id, 30);
         return true;
       } catch (error) {
+        if (sessionRef.current?.id === current.id && runEpochRef.current === requestEpoch) {
+          setRunningBoth(false);
+          setLastOutcome("error");
+          if (stoppedSessionId) forceStoppedSessionRef.current = stoppedSessionId;
+        }
         pushNotice("error", `Could not edit message: ${errorMessage(error)}`);
         return false;
       }
@@ -439,6 +490,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
     return () => {
       mountedRef.current = false;
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (cancelReconcileRef.current) clearTimeout(cancelReconcileRef.current);
       try {
         unsubscribeRef.current?.();
       } catch {
@@ -540,6 +592,26 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       } else if (!(runId && event.runId === runId)) {
         return;
       }
+      // A run the user force-stopped must not flip the UI back to running; ignore its
+      // late events until it reports completion or a new run starts.
+      if (forceStoppedSessionRef.current === sid) {
+        // Force-stopped before the run id was known: latch the id from the first
+        // attributable event so the rest of that run is ignored. Events without a
+        // run id are dropped without clearing the latch.
+        if (event.runId) {
+          forceStoppedSessionRef.current = undefined;
+          if (event.type !== "run.completed") ignoredRunIdRef.current = event.runId;
+        }
+        return;
+      }
+      const ignoredRunId = ignoredRunIdRef.current;
+      if (ignoredRunId) {
+        if (event.runId === ignoredRunId) {
+          if (event.type === "run.completed") ignoredRunIdRef.current = undefined;
+          return;
+        }
+        if (event.type === "run.started" && event.runId) ignoredRunIdRef.current = undefined;
+      }
       switch (event.type) {
         case "run.started": {
           runIdRef.current = event.runId ?? runIdRef.current;
@@ -565,16 +637,9 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           break;
         }
         case "run.completed": {
-          runIdRef.current = undefined;
-          setRunningBoth(false);
-          setStreaming(false);
-          setReasoningActive(false);
-          setCompacting(false);
-          if (pendingApprovalRef.current) {
-            resolvedApprovalsRef.current.add(pendingApprovalRef.current.id);
-            pendingApprovalRef.current = null;
-            setPendingApproval(null);
-          }
+          // Ignore a stale completion for an older run while a newer run is active.
+          if (event.runId && runIdRef.current && event.runId !== runIdRef.current) break;
+          clearTransientRunState();
           setLastOutcome(event.status === "completed" ? "success" : event.status === "error" ? "error" : undefined);
           if (event.status === "error" && event.error) pushNotice("error", event.error);
           refreshSession(sid, 220);
@@ -606,7 +671,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           break;
         }
         case "plan.updated": {
-          planRef.current = event.plan;
           setPlan(event.plan);
           break;
         }
@@ -678,7 +742,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
             sessionRef.current = rewound;
             setSession(rewound);
             setContextTokens(rewound.contextTokens);
-            planRef.current = rewound.plan;
             setPlan(rewound.plan);
           }
           break;
@@ -693,7 +756,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
             });
             if (typeof event.session.contextTokens === "number") setContextTokens(event.session.contextTokens);
             if (event.session.plan) {
-              planRef.current = event.session.plan;
               setPlan(event.session.plan);
             }
           }
@@ -731,7 +793,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       unsubscribe();
       if (unsubscribeRef.current === unsubscribe) unsubscribeRef.current = null;
     };
-  }, [client, sid, pushNotice, refreshSession, setRunningBoth]);
+  }, [clearTransientRunState, client, sid, pushNotice, refreshSession, setRunningBoth]);
 
   const switchSession = async (id: string) => {
     if (runningRef.current) {
@@ -748,6 +810,8 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       setCompacting(false);
       setLastOutcome(undefined);
       runIdRef.current = undefined;
+      ignoredRunIdRef.current = undefined;
+      forceStoppedSessionRef.current = undefined;
       loaderTurnRef.current += 1;
       loaderCacheRef.current = undefined;
       setRunningBoth(sessionLooksBusy(next));
@@ -780,6 +844,8 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       pendingApprovalRef.current = null;
       setPendingApproval(null);
       runIdRef.current = undefined;
+      ignoredRunIdRef.current = undefined;
+      forceStoppedSessionRef.current = undefined;
       loaderTurnRef.current += 1;
       loaderCacheRef.current = undefined;
       setRunningBoth(false);
@@ -831,6 +897,8 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
     setCompacting(false);
     setLastOutcome(undefined);
     runIdRef.current = undefined;
+    ignoredRunIdRef.current = undefined;
+    forceStoppedSessionRef.current = undefined;
     loaderTurnRef.current += 1;
     loaderCacheRef.current = undefined;
     setRunningBoth(false);
@@ -848,50 +916,113 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
     setReasoningActive(false);
     setCompacting(false);
     runIdRef.current = undefined;
+    const stoppedSessionId = forceStoppedSessionRef.current === targetId ? targetId : undefined;
+    forceStoppedSessionRef.current = undefined;
     loaderTurnRef.current += 1;
     loaderCacheRef.current = undefined;
     setRunningBoth(true);
+    const requestEpoch = runEpochRef.current;
     try {
       const response =
         targetMode === "swarm"
           ? await client.runSwarm(targetId, { goal: text })
           : await client.sendMessage(targetId, { text, mode: targetMode === "plan" ? "plan" : "build" });
-      if (sessionRef.current?.id === targetId && runningRef.current) {
+      if (sessionRef.current?.id === targetId && runEpochRef.current === requestEpoch && runningRef.current) {
         runIdRef.current = response.runId;
       }
     } catch (error) {
       if (sessionRef.current?.id === targetId) {
-        setRunningBoth(false);
-        setLastOutcome("error");
+        if (runEpochRef.current === requestEpoch) {
+          setRunningBoth(false);
+          setLastOutcome("error");
+          if (stoppedSessionId) forceStoppedSessionRef.current = stoppedSessionId;
+        }
         pushNotice("error", `Could not start the run: ${errorMessage(error)}`);
       }
     }
   };
 
+  const scheduleCancelReconcile = useCallback(
+    (targetId: string, delayMs: number) => {
+      clearCancelReconcile();
+      const epoch = runEpochRef.current;
+      const stillPolling = () =>
+        mountedRef.current && runEpochRef.current === epoch && sessionRef.current?.id === targetId && runningRef.current && cancellingRef.current;
+      cancelReconcileRef.current = setTimeout(() => {
+        cancelReconcileRef.current = undefined;
+        if (!stillPolling()) return;
+        const nextDelay = Math.min(CANCEL_RECONCILE_MAX_MS, Math.round(delayMs * 1.6));
+        client
+          .getSession(targetId)
+          .then((fresh) => {
+            if (!stillPolling()) return;
+            if (fresh.status !== "running" && fresh.status !== "waiting") {
+              clearTransientRunState();
+              applySession(fresh, { keepNotices: true });
+              return;
+            }
+            scheduleCancelReconcile(targetId, nextDelay);
+          })
+          .catch(() => {
+            if (!stillPolling()) return;
+            scheduleCancelReconcile(targetId, nextDelay);
+          });
+      }, delayMs);
+    },
+    [applySession, clearCancelReconcile, clearTransientRunState, client],
+  );
+
   const cancelRun = async () => {
     const current = sessionRef.current;
     if (!current || !runningRef.current) return;
     const targetId = current.id;
-    pushNotice("info", "Cancelling the current run…");
+    if (cancellingRef.current) {
+      // A second stop request must never leave the UI trapped on a wedged run:
+      // detach locally now, ignore that run's late events, and resync in the background.
+      const stoppedRunId = runIdRef.current;
+      if (stoppedRunId) ignoredRunIdRef.current = stoppedRunId;
+      else forceStoppedSessionRef.current = targetId;
+      clearTransientRunState();
+      const epoch = runEpochRef.current;
+      pushNotice("warning", "Force-stopped the UI. If the daemon is still finishing this run, your next message waits in the queue until it ends.");
+      void client
+        .getSession(targetId)
+        .then((fresh) => {
+          // A new run bumps the epoch; never let this stale resync overwrite it.
+          if (!mountedRef.current || runEpochRef.current !== epoch || sessionRef.current?.id !== targetId) return;
+          // The stopped run has settled on the daemon: release the ignore latch so a
+          // queued run that dispatches next is shown normally.
+          if (fresh.status !== "running" && fresh.status !== "waiting") {
+            if (forceStoppedSessionRef.current === targetId) forceStoppedSessionRef.current = undefined;
+            ignoredRunIdRef.current = undefined;
+          }
+          applySession(fresh, { keepNotices: true });
+        })
+        .catch(() => undefined);
+      return;
+    }
+    cancellingRef.current = true;
+    setCancelling(true);
+    pushNotice("info", "Cancelling the current run… press esc again to force stop.");
+    // Start reconciling immediately instead of waiting for the cancel HTTP call:
+    // if the daemon is busy or unreachable, the UI still settles once the run ends.
+    scheduleCancelReconcile(targetId, CANCEL_RECONCILE_START_MS);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await client.cancel(targetId);
-      setTimeout(() => {
-        if (sessionRef.current?.id !== targetId || !runningRef.current) return;
-        client
-          .getSession(targetId)
-          .then((fresh) => {
-            if (sessionRef.current?.id !== targetId || !runningRef.current) return;
-            if (fresh.status !== "running") {
-              setRunningBoth(false);
-              setStreaming(false);
-              setReasoningActive(false);
-              applySession(fresh, { keepNotices: true });
-            }
-          })
-          .catch(() => undefined);
-      }, 1600);
+      const request = client.cancel(targetId);
+      request.catch(() => undefined);
+      await Promise.race([
+        request,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("The daemon did not answer the stop request in time.")), CANCEL_REQUEST_TIMEOUT_MS);
+        }),
+      ]);
     } catch (error) {
-      pushNotice("error", `Could not cancel the run: ${errorMessage(error)}`);
+      if (mountedRef.current && sessionRef.current?.id === targetId && runningRef.current && cancellingRef.current) {
+        pushNotice("warning", `Stop request did not complete: ${errorMessage(error)} Press esc again to force stop.`);
+      }
+    } finally {
+      if (timeout) clearTimeout(timeout);
     }
   };
 
@@ -1184,17 +1315,27 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       pushNotice("warning", "A run is already active — open /agents to follow or cancel its subagents.");
       return;
     }
+    const stoppedSessionId = forceStoppedSessionRef.current === current.id ? current.id : undefined;
+    forceStoppedSessionRef.current = undefined;
+    runIdRef.current = undefined;
+    loaderTurnRef.current += 1;
+    loaderCacheRef.current = undefined;
+    setLastOutcome(undefined);
+    setRunningBoth(true);
+    const requestEpoch = runEpochRef.current;
     try {
       const started = await client.startSubagent(current.id, { task, access: "research" });
-      if (sessionRef.current?.id === current.id) {
-        runIdRef.current = started.runId;
-        setRunningBoth(true);
-        setLastOutcome(undefined);
+      if (sessionRef.current?.id === current.id && runEpochRef.current === requestEpoch) {
+        if (runningRef.current) runIdRef.current = started.runId;
         refreshSession(current.id, 180);
+        pushNotice("success", `Started research subagent “${started.subagent.title}”. Open /agents to follow it.`);
       }
-      pushNotice("success", `Started research subagent “${started.subagent.title}”. Open /agents to follow it.`);
     } catch (error) {
-      pushNotice("error", `Could not start subagent: ${errorMessage(error)}`);
+      if (sessionRef.current?.id === current.id && runEpochRef.current === requestEpoch) {
+        setRunningBoth(false);
+        if (stoppedSessionId) forceStoppedSessionRef.current = stoppedSessionId;
+        pushNotice("error", `Could not start subagent: ${errorMessage(error)}`);
+      }
     }
   };
 
@@ -1222,6 +1363,9 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         return;
       }
       if (action === "resume") {
+        // Explicitly resuming the queue lifts any force-stop ignore latch for this session.
+        if (forceStoppedSessionRef.current === current.id) forceStoppedSessionRef.current = undefined;
+        ignoredRunIdRef.current = undefined;
         await client.resumeQueue(current.id);
         pushNotice("success", "Resuming queued messages.");
         refreshSession(current.id, 100);
@@ -1235,7 +1379,12 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           return;
         }
         if (action === "remove") await client.removeQueueItem(current.id, target.id);
-        else await client.retryQueueItem(current.id, target.id);
+        else {
+          // Retrying can dispatch immediately when the session is idle; show that run.
+          if (forceStoppedSessionRef.current === current.id) forceStoppedSessionRef.current = undefined;
+          ignoredRunIdRef.current = undefined;
+          await client.retryQueueItem(current.id, target.id);
+        }
         const fresh = await client.getSession(current.id).catch(() => null);
         if (fresh && sessionRef.current?.id === current.id) {
           const merged: Session = { ...sessionRef.current, queue: fresh.queue };
@@ -1762,11 +1911,11 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       : loaderPhase;
   let loader: LoaderSelection | undefined;
   if (loaderPhase && loaderContext) {
-    const key = loaderSeed({
+    // One persona per turn: the phase/tool only changes the activity context, never
+    // the name, verb or color, so the loader does not flip between characters mid-run.
+    const key = loaderTurnSeed({
       sessionId: session?.id ?? "session",
       runId: `turn-${loaderTurnRef.current}`,
-      phase: loaderPhase,
-      toolCallId: loaderPhase === "tool" ? activeTool?.toolCallId ?? activeTool?.name ?? "tool" : loaderPhase,
     });
     const cached = loaderCacheRef.current;
     if (cached && cached.key === key) {
@@ -1777,9 +1926,9 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       loaderCacheRef.current = { key, persona };
       loader = { persona, phase: loaderPhase, context: loaderContext };
     }
-  } else {
-    loaderCacheRef.current = undefined;
   }
+  // Keep loaderCacheRef while the loader is merely hidden (booting, approval wait):
+  // within the same turn the cached persona must come back instead of re-selecting.
 
   const currentModels = session ? modelsByProvider[session.providerId] : undefined;
   const currentModel = currentModels?.find((model) => model.id === session?.modelId);
@@ -1875,7 +2024,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           placeholder={MODE_PLACEHOLDER[mode]}
           onContentChange={onContentChange}
         />
-        <HintBar hint={displayHint} draftEmpty={draft.trim() === ""} width={width} />
+        <HintBar hint={displayHint} draftEmpty={draft.trim() === ""} width={width} cancelling={cancelling} />
       </box>
       {modal?.kind === "help" ? <HelpModal viewport={viewport} onClose={closeModal} /> : null}
       {modal?.kind === "sessions" ? (

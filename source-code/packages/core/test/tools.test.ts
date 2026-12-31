@@ -248,6 +248,17 @@ describe("grep tool", () => {
     expect(none.output).toContain("No matches found");
   });
 
+  test("grep and glob stop immediately when the run is cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const grep = await executeCoreTool("grep", { pattern: "TODO" }, { workspace, signal: controller.signal });
+    expect(grep.isError).toBe(true);
+    expect(grep.output).toContain("cancelled");
+    const glob = await executeCoreTool("glob", { pattern: "**/*.ts" }, { workspace, signal: controller.signal });
+    expect(glob.isError).toBe(true);
+    expect(glob.output).toContain("cancelled");
+  });
+
   test("skips binary files, caps at 200 matches, and reports invalid patterns", async () => {
     const binary = await executeCoreTool("grep", { pattern: "match", include: "*.bin" }, { workspace });
     expect(binary.output).toContain("No matches found");

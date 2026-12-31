@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import path from "node:path";
 import type { ToolName } from "@uncensoredcode/protocol";
 import type { ChatTool } from "@uncensoredcode/providers";
@@ -315,6 +316,10 @@ function isBinaryBuffer(buffer: Buffer): boolean {
   return probe.includes(0);
 }
 
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ToolError("Operation was cancelled.");
+}
+
 function toolRead(args: Record<string, unknown>, workspace: string, allowedOutside: string[] = []): string {
   const absolute = resolveWorkspacePath(workspace, args.path, "path", allowedOutside);
   const relative = toRelative(workspace, absolute);
@@ -418,7 +423,8 @@ function toolEdit(args: Record<string, unknown>, workspace: string, allowedOutsi
   return `Edited ${relative}: replaced ${replaced} occurrence${replaced === 1 ? "" : "s"}.`;
 }
 
-async function toolGlob(args: Record<string, unknown>, workspace: string, allowedOutside: string[] = []): Promise<string> {
+async function toolGlob(args: Record<string, unknown>, workspace: string, allowedOutside: string[] = [], signal?: AbortSignal): Promise<string> {
+  throwIfCancelled(signal);
   const patternRaw = requireString(args.pattern, "pattern").trim();
   if (!patternRaw) throw new ToolError("pattern is required.");
   const pattern = patternRaw.replace(/\\/g, "/");
@@ -433,7 +439,7 @@ async function toolGlob(args: Record<string, unknown>, workspace: string, allowe
       : resolveWorkspacePath(workspace, args.path, "path", allowedOutside);
   let stats;
   try {
-    stats = statSync(base);
+    stats = await statAsync(base);
   } catch {
     throw new ToolError(`Directory not found: ${toRelative(workspace, base)}`);
   }
@@ -442,6 +448,7 @@ async function toolGlob(args: Record<string, unknown>, workspace: string, allowe
   const matches: string[] = [];
   try {
     for await (const entry of glob.scan({ cwd: base, onlyFiles: true, dot: false, followSymlinks: false })) {
+      throwIfCancelled(signal);
       const normalized = entry.split(path.sep).join("/");
       if (isIgnoredWorkspacePath(normalized)) continue;
       const absolute = path.resolve(base, entry);
@@ -456,6 +463,7 @@ async function toolGlob(args: Record<string, unknown>, workspace: string, allowe
       }
     }
   } catch (err) {
+    if (err instanceof ToolError) throw err;
     throw new ToolError(`Invalid glob pattern "${patternRaw}": ${err instanceof Error ? err.message : String(err)}`);
   }
   const unique = [...new Set(matches)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -469,7 +477,8 @@ async function toolGlob(args: Record<string, unknown>, workspace: string, allowe
 const MAX_GREP_MATCHES = 200;
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
-function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutside: string[] = []): string {
+async function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutside: string[] = [], signal?: AbortSignal): Promise<string> {
+  throwIfCancelled(signal);
   const pattern = requireString(args.pattern, "pattern");
   if (!pattern) throw new ToolError("pattern is required.");
   let regex: RegExp;
@@ -482,7 +491,7 @@ function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutsi
   const base = args.path === undefined || args.path === null || args.path === "" ? root : resolveWorkspacePath(workspace, args.path, "path", allowedOutside);
   let stats;
   try {
-    stats = statSync(base);
+    stats = await statAsync(base);
   } catch {
     throw new ToolError(`Path not found: ${toRelative(workspace, base)}`);
   }
@@ -500,7 +509,8 @@ function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutsi
     files.push(base);
   } else if (stats.isDirectory()) {
     const walker = new Bun.Glob("**/*");
-    for (const entry of walker.scanSync({ cwd: base, onlyFiles: true, dot: false, followSymlinks: false })) {
+    for await (const entry of walker.scan({ cwd: base, onlyFiles: true, dot: false, followSymlinks: false })) {
+      throwIfCancelled(signal);
       const normalized = entry.split(path.sep).join("/");
       if (isIgnoredWorkspacePath(normalized)) continue;
       if (includeGlob) {
@@ -520,20 +530,21 @@ function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutsi
   const matches: string[] = [];
   let truncated = false;
   for (const file of files) {
+    throwIfCancelled(signal);
     if (matches.length >= MAX_GREP_MATCHES) {
       truncated = true;
       break;
     }
     let fileStats;
     try {
-      fileStats = statSync(file);
+      fileStats = await statAsync(file);
     } catch {
       continue;
     }
     if (!fileStats.isFile() || fileStats.size === 0 || fileStats.size > MAX_GREP_FILE_BYTES) continue;
     let buffer: Buffer;
     try {
-      buffer = readFileSync(file);
+      buffer = await readFileAsync(file);
     } catch {
       continue;
     }
@@ -542,6 +553,7 @@ function toolGrep(args: Record<string, unknown>, workspace: string, allowedOutsi
     const lines = text.split(/\r?\n/);
     const relative = toRelative(workspace, file);
     for (let i = 0; i < lines.length; i++) {
+      if ((i & 127) === 0) throwIfCancelled(signal);
       const line = lines[i];
       if (!line) continue;
       regex.lastIndex = 0;
@@ -809,9 +821,9 @@ export async function executeCoreTool(name: string, args: Record<string, unknown
       case "edit":
         return { output: toolEdit(args, context.workspace, allowedOutside), isError: false };
       case "glob":
-        return { output: await toolGlob(args, context.workspace, allowedOutside), isError: false };
+        return { output: await toolGlob(args, context.workspace, allowedOutside, context.signal), isError: false };
       case "grep":
-        return { output: toolGrep(args, context.workspace, allowedOutside), isError: false };
+        return { output: await toolGrep(args, context.workspace, allowedOutside, context.signal), isError: false };
       case "bash":
         return await runBash(args, context.workspace, context.signal);
       case "web_search":

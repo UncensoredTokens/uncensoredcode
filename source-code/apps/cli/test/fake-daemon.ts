@@ -41,6 +41,8 @@ export interface FakeDaemonHandlers {
   onMessage?: (ctx: FakeMessageContext) => Promise<void> | void;
   onSwarm?: (ctx: FakeMessageContext) => Promise<void> | void;
   onPlanApproved?: (ctx: FakeMessageContext) => Promise<void> | void;
+  /** When provided, takes over POST /v1/sessions/:id/cancel instead of the default auto-completion. */
+  onCancel?: (session: Session) => Promise<void> | void;
 }
 
 export interface FakeCliDaemon {
@@ -791,6 +793,10 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
           return Response.json({ session: { ...session }, restored });
         }
         if (action === "cancel" && request.method === "POST") {
+          if (handlers.onCancel) {
+            await handlers.onCancel(session);
+            return Response.json({ ok: true });
+          }
           for (const item of session.queue) {
             if (item.status === "queued" || item.status === "sending") {
               item.status = "cancelled";

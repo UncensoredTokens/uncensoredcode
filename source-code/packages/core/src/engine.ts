@@ -48,7 +48,6 @@ import {
   type PermissionToolName,
   type Plan,
   type PlanTask,
-  type PlanUsageSummary,
   type ProviderConfig,
   type ProviderKind,
   type ProviderMeta,
@@ -163,6 +162,7 @@ import {
   buildSystemPrompt,
   type SwarmTaskSpec,
 } from "./prompt";
+import { PLAN_STEP_BUDGET } from "./prompts/plan";
 import { buildVerifierSystemPrompt } from "./prompts/verifier";
 import {
   FallbackSecretStore,
@@ -185,7 +185,6 @@ import {
 } from "./skills";
 import { buildSwarmSummary, normalizeSwarmTasks, parseSwarmPlan, topologicalOrder } from "./swarm";
 import {
-  BUILD_TOOL_NAMES,
   CORE_TOOL_NAMES,
   PLAN_TOOL_NAMES,
   RESEARCH_TOOL_NAMES,
@@ -203,7 +202,6 @@ import {
   type CompactInput,
   type CreateProviderInput,
   type EngineOptions,
-  type RunSubagentInput,
   type RunSwarmInput,
   type SecretStore,
   type SessionRecord,
@@ -339,6 +337,42 @@ function describeCheckpoint(label: string): string {
 }
 
 const MAX_VERIFICATION_FAILURES = 3;
+/** Safety ceiling for the agent loop. Plan mode uses the tighter PLAN_STEP_BUDGET. */
+const MAX_BUILD_STEPS = 100;
+const MAX_SUBAGENT_STEPS = 40;
+const MAX_SWARM_WORKER_STEPS = 100;
+/** A tool batch that repeats this many times as part of a short cycle is treated as a loop. */
+const TOOL_LOOP_REPEATS = 3;
+const TOOL_LOOP_MAX_CYCLE = 3;
+
+function stepLimitForMode(mode: Mode): number {
+  return mode === "plan" ? PLAN_STEP_BUDGET : MAX_BUILD_STEPS;
+}
+
+function toolBatchSignature(calls: ToolCall[]): string {
+  return calls.map((call) => `${call.name}\u0000${call.arguments}`).join("\u0001");
+}
+
+/**
+ * Returns the cycle length (in tool-call batches) when the trailing tool batches
+ * keep repeating a short cycle, or 0 when recent batches are still making progress.
+ */
+function repeatedToolCycle(history: string[]): number {
+  for (let span = 1; span <= TOOL_LOOP_MAX_CYCLE; span++) {
+    const window = span * TOOL_LOOP_REPEATS;
+    if (history.length < window) continue;
+    const tail = history.slice(-window);
+    let repeated = true;
+    for (let index = span; index < window; index++) {
+      if (tail[index] !== tail[index - span]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return span;
+  }
+  return 0;
+}
 
 function verificationVerdict(summary: string | undefined): "pass" | "fail" | undefined {
   const first = (summary ?? "").trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -1906,7 +1940,7 @@ export class UncensoredCodeEngine {
     }
     const index = this.userMessageIndex(session, validated.messageId);
     this.rewindSessionTo(session, index);
-    session.status = this.statusAfterHistoryChange(session);
+    session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
     this.save(session);
     const snapshot = this.toSession(session);
@@ -1924,7 +1958,7 @@ export class UncensoredCodeEngine {
     }
     const index = this.userMessageIndex(session, validated.messageId);
     this.rewindSessionTo(session, index);
-    session.status = this.statusAfterHistoryChange(session);
+    session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
     this.save(session);
     this.emit({ type: "session.rewound", sessionId, session: deepClone(this.toSession(session)) });
@@ -2463,6 +2497,35 @@ export class UncensoredCodeEngine {
     }
   }
 
+  /** Record tool calls from the same batch that were not run because the turn ended early (e.g. submit_plan). */
+  private saveSkippedToolResults(session: SessionRecord, runId: string, calls: ToolCall[], handled: Set<string>): void {
+    for (const call of calls) {
+      if (handled.has(call.id)) continue;
+      const content = "Tool call skipped because the turn ended before it ran.";
+      const toolMessage: Message = {
+        id: newId("msg"),
+        role: "tool",
+        content,
+        toolCallId: call.id,
+        toolName: call.name,
+        createdAt: nowIso(),
+      };
+      session.messages.push(toolMessage);
+      session.updatedAt = nowIso();
+      this.save(session);
+      this.emit({
+        type: "tool.completed",
+        sessionId: session.id,
+        runId,
+        toolCallId: call.id,
+        name: call.name,
+        result: content,
+        isError: false,
+      });
+      this.emitSessionUpdated(session, runId);
+    }
+  }
+
   private appendSubagentCancelledTools(record: SubagentRecord, calls: ToolCall[], handled: Set<string>): boolean {
     let changed = false;
     for (const call of calls) {
@@ -2487,15 +2550,26 @@ export class UncensoredCodeEngine {
     let runStatus: "completed" | "cancelled" | "error" = "completed";
     let runError: string | undefined;
     let verificationNudge: string | undefined;
+    let steps = 0;
+    const toolHistory: string[] = [];
     this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, title: truncateText(userText.replace(/\s+/g, " ").trim(), 80) });
     try {
-      // No step limit: keep going until the model stops calling tools, the run is
-      // cancelled, or an error ends the run. Auto-compaction bounds context growth.
+      // Keep going until the model stops calling tools, the run is cancelled, an error
+      // ends the run, or the step budget / repeated-tool guard stops a runaway loop.
       for (;;) {
         if (run.cancelled || signal.aborted) {
           runStatus = "cancelled";
           break;
         }
+        const stepLimit = stepLimitForMode(run.mode);
+        if (steps >= stepLimit) {
+          throw new EngineError(
+            `Stopped after ${steps} steps: the model did not finish within this turn's step budget (${stepLimit}). Send a more specific request or try again.`,
+            "step_limit",
+            409,
+          );
+        }
+        steps += 1;
         const provider = this.providers.get(session.providerId);
         if (!provider) {
           throw new EngineError(`Provider "${session.providerId}" is no longer configured. Choose another provider for this session.`, "provider_not_found", 400);
@@ -2638,6 +2712,20 @@ export class UncensoredCodeEngine {
           .sort((a, b) => a[0] - b[0])
           .map(([, call]) => ({ id: call.id || newId("call"), name: call.name.trim(), arguments: call.arguments }))
           .filter((call) => call.name.length > 0);
+        let loopError: EngineError | undefined;
+        if (calls.length > 0) {
+          toolHistory.push(toolBatchSignature(calls));
+          const cycle = repeatedToolCycle(toolHistory);
+          if (cycle > 0) {
+            loopError = new EngineError(
+              cycle === 1
+                ? `Stopped: the model repeated the same tool call ${TOOL_LOOP_REPEATS} times in a row without making progress. Send a more specific request or try again.`
+                : `Stopped: the model repeated a cycle of ${cycle} tool calls ${TOOL_LOOP_REPEATS} times without making progress. Send a more specific request or try again.`,
+              "tool_loop",
+              409,
+            );
+          }
+        }
         if (usage) {
           usage = this.finalizeStepUsage(usage, providerMeta, modelInfo, {
             provider,
@@ -2650,7 +2738,10 @@ export class UncensoredCodeEngine {
         if (providerMeta) providerMeta = { ...providerMeta, finishReason: providerMeta.finishReason ?? finishReason };
         const assistantMessage: Message = { id: messageId, role: "assistant", content: text, createdAt: nowIso() };
         if (reasoning) assistantMessage.reasoning = reasoning;
-        if (calls.length > 0) assistantMessage.toolCalls = calls;
+        // On a detected loop the repeated tool calls are not executed or stored; the
+        // step's usage is still billed and any prose is kept as an incomplete reply.
+        if (calls.length > 0 && !loopError) assistantMessage.toolCalls = calls;
+        if (loopError) assistantMessage.interrupted = "error";
         assistantMessage.model = session.modelId;
         if (usage) assistantMessage.usage = deepClone(usage);
         if (providerMeta) assistantMessage.providerMeta = deepClone(providerMeta);
@@ -2671,6 +2762,7 @@ export class UncensoredCodeEngine {
         this.save(session);
         this.emit({ type: "message.completed", sessionId: session.id, runId: run.runId, message: deepClone(assistantMessage) });
         this.emitSessionUpdated(session, run.runId);
+        if (loopError) throw loopError;
         if (calls.length === 0) {
           if (this.verificationGate && run.mode === "build" && run.verificationDirty && !run.verificationPassed) {
             if ((run.verificationFailures ?? 0) >= MAX_VERIFICATION_FAILURES) {
@@ -2754,6 +2846,7 @@ export class UncensoredCodeEngine {
           break;
         }
         if (stopAfterTools) {
+          this.saveSkippedToolResults(session, run.runId, calls, handledCalls);
           runStatus = "completed";
           break;
         }
@@ -3069,7 +3162,6 @@ export class UncensoredCodeEngine {
     this.publishSubagent(session, record, run.runId);
     let completed = false;
     let finalText = "";
-    let failure: string | undefined;
     let activeCalls: ToolCall[] = [];
     const handledCalls = new Set<string>();
     try {
@@ -3089,8 +3181,13 @@ export class UncensoredCodeEngine {
       const systemPrompt = this.withSessionSkills(session, basePrompt);
       const history: ChatMessage[] = [{ role: "user", content: `Execute this delegated task and report back:\n\n${record.task}` }];
       const allowed = new Set<string>(toolNames);
+      const toolHistory: string[] = [];
+      const stepLimit = run.mode === "plan" ? PLAN_STEP_BUDGET : MAX_SUBAGENT_STEPS;
       for (let step = 0; ; step++) {
         if (this.subagentStopped(run, control)) break;
+        if (step >= stepLimit) {
+          throw new EngineError(`Subagent stopped after ${stepLimit} steps without finishing. Give it a narrower task or try again.`, "step_limit", 409);
+        }
         record.activity = step === 0 ? "Thinking…" : "Continuing…";
         this.publishSubagent(session, record, run.runId);
         const request = this.withReasoning({ model: session.modelId, messages: [{ role: "system", content: systemPrompt }, ...history], tools }, session, thinkingSupported);
@@ -3179,11 +3276,24 @@ export class UncensoredCodeEngine {
           .sort((a, b) => a[0] - b[0])
           .map(([, call]) => ({ id: call.id || newId("call"), name: call.name.trim(), arguments: call.arguments }))
           .filter((call) => call.name.length > 0);
+        let loopError: EngineError | undefined;
+        if (calls.length > 0) {
+          toolHistory.push(toolBatchSignature(calls));
+          if (repeatedToolCycle(toolHistory) > 0) {
+            loopError = new EngineError(`Subagent stopped: it repeated the same tool calls ${TOOL_LOOP_REPEATS} times without making progress.`, "tool_loop", 409);
+          }
+        }
         activeCalls = calls;
         handledCalls.clear();
         const assistantRecord: SubagentMessage = { id: messageId, role: "assistant", content: text, createdAt: nowIso() };
         if (reasoning) assistantRecord.reasoning = reasoning;
-        if (calls.length > 0) assistantRecord.toolCalls = calls;
+        if (calls.length > 0 && !loopError) assistantRecord.toolCalls = calls;
+        if (loopError) {
+          assistantRecord.interrupted = "error";
+          record.messages.push(assistantRecord);
+          this.publishSubagent(session, record, run.runId);
+          throw loopError;
+        }
         record.messages.push(assistantRecord);
         const assistantChat: ChatMessage = { role: "assistant", content: text };
         if (calls.length > 0) assistantChat.toolCalls = calls;
@@ -3301,6 +3411,9 @@ export class UncensoredCodeEngine {
       }
       record.status = stopped ? "cancelled" : "failed";
       record.error = stopped ? "Cancelled." : errorMessage(err);
+      if (!stopped) {
+        this.emit({ type: "error", sessionId: session.id, runId: run.runId, message: record.error, code: errorCode(err) });
+      }
     }
     record.finishedAt = nowIso();
     delete record.activity;
@@ -3745,7 +3858,7 @@ export class UncensoredCodeEngine {
     return { compaction: deepClone(record), session: this.toSession(session) };
   }
 
-  private statusAfterHistoryChange(_session: SessionRecord): SessionStatus {
+  private statusAfterHistoryChange(): SessionStatus {
     return "idle";
   }
 
@@ -3807,7 +3920,7 @@ export class UncensoredCodeEngine {
     session.checkpoints.splice(index, 1);
     session.messages = session.messages.slice(0, messageIndex);
     if (session.compactedUpTo > session.messages.length) session.compactedUpTo = session.messages.length;
-    session.status = this.statusAfterHistoryChange(session);
+    session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
     this.save(session);
     this.emitSessionUpdated(session);
@@ -3833,7 +3946,7 @@ export class UncensoredCodeEngine {
     session.messages = [...session.messages, ...deepClone(record.messages)];
     session.compactedUpTo = Math.min(record.compactedUpTo, session.messages.length);
     session.checkpoints.push(deepClone(record.checkpoint));
-    session.status = this.statusAfterHistoryChange(session);
+    session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
     this.save(session);
     this.emitSessionUpdated(session);
@@ -4091,8 +4204,15 @@ export class UncensoredCodeEngine {
       const thinkingSupported = swarmProvider ? this.knownThinkingSupport(swarmProvider, modelInfo) === "supported" : false;
       let lastText = "";
       let failure: string | undefined;
+      let steps = 0;
+      const toolHistory: string[] = [];
       for (;;) {
         if (run.cancelled || signal.aborted) break;
+        if (steps >= MAX_SWARM_WORKER_STEPS) {
+          failure = `Worker stopped after ${MAX_SWARM_WORKER_STEPS} steps without finishing.`;
+          break;
+        }
+        steps += 1;
         const request = this.withReasoning(
           { model: session.modelId, messages: this.buildMessagesFromHistory(systemPrompt, history), tools: toolDefinitions },
           session,
@@ -4138,12 +4258,9 @@ export class UncensoredCodeEngine {
           hasStepError = true;
         }
         if (hasStepError) {
-          const aborted =
-            run.cancelled ||
-            signal.aborted ||
-            (stepError instanceof EngineError && stepError.code === "cancelled") ||
-            (stepError instanceof ProviderError && stepError.code === "aborted");
-          if (aborted) break;
+          // Only a swarm cancel counts as cancelled; provider/stream errors (including
+          // provider-side aborts or timeouts) fail the worker instead of committing.
+          if (run.cancelled || signal.aborted) break;
           failure = errorMessage(stepError);
           break;
         }
@@ -4169,6 +4286,13 @@ export class UncensoredCodeEngine {
           .sort((a, b) => a[0] - b[0])
           .map(([, call]) => ({ id: call.id || newId("call"), name: call.name.trim(), arguments: call.arguments }))
           .filter((call) => call.name.length > 0);
+        if (calls.length > 0) {
+          toolHistory.push(toolBatchSignature(calls));
+          if (repeatedToolCycle(toolHistory) > 0) {
+            failure = `Worker stopped: it repeated the same tool calls ${TOOL_LOOP_REPEATS} times without making progress.`;
+            break;
+          }
+        }
         const assistant: Message = { id: newId("msg"), role: "assistant", content: text, createdAt: nowIso(), model: session.modelId };
         if (calls.length > 0) assistant.toolCalls = calls;
         history.push(assistant);

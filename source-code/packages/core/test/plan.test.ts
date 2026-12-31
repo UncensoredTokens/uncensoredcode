@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { Plan } from "@uncensoredcode/protocol";
+import { PLAN_STEP_BUDGET } from "../src/prompts/plan";
 import { eventsOfType, setupFakeEngine } from "./helpers";
 
 describe("plan mode without approval gates", () => {
@@ -143,6 +144,9 @@ describe("plan mode without approval gates", () => {
       expect(firstRequest.tools.map((tool) => tool.name)).toEqual(["read", "glob", "grep", "web_search", "web_fetch", "subagent", "submit_plan"]);
       const system = firstRequest.messages[0].content;
       expect(system).toContain("[UNCENSOREDCODE_PLAN_MODE]");
+      expect(system).toContain(`at most ${PLAN_STEP_BUDGET} main-model steps`);
+      expect(system).toContain("For planning requests, call submit_plan exactly once");
+      expect(system).toContain("For greetings, thanks, small talk, or general questions");
       expect(system).toContain("You never modify files");
       expect(system).toContain("OWASP Top 10:2025");
       expect(system).toContain("A01:2025 Broken Access Control");
@@ -163,6 +167,190 @@ describe("plan mode without approval gates", () => {
       expect(toolMessages[1].isError).toBeUndefined();
       expect(existsSync(path.join(ctx.workspace, "x.txt"))).toBe(false);
       expect(ctx.adapter.callCount()).toBe(2);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("plan mode stops a runaway tool loop at the step budget and stays usable", async () => {
+    let calls = 0;
+    const ctx = await setupFakeEngine({
+      steps: () => {
+        calls += 1;
+        if (calls <= PLAN_STEP_BUDGET) {
+          return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: calls, limit: 1 }) }] };
+        }
+        return { text: "Hello! How can I help?" };
+      },
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "hi", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const stopped = ctx.engine.getSession(session.id);
+      expect(stopped.status).toBe("error");
+      expect(stopped.lastError).toContain("step budget");
+      expect(ctx.adapter.callCount()).toBe(PLAN_STEP_BUDGET);
+      expect(stopped.messages.filter((message) => message.role === "tool")).toHaveLength(PLAN_STEP_BUDGET);
+      const completed = eventsOfType(ctx.events, "run.completed");
+      expect(completed[0]?.status).toBe("error");
+      expect(completed[0]?.error).toContain("step budget");
+      expect(eventsOfType(ctx.events, "error").some((event) => event.code === "step_limit")).toBe(true);
+
+      await ctx.engine.sendMessage(session.id, { text: "hi again", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const recovered = ctx.engine.getSession(session.id);
+      expect(recovered.status).toBe("idle");
+      expect(recovered.messages.at(-1)?.content).toBe("Hello! How can I help?");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("repeating the same tool call stops with a loop error instead of spinning", async () => {
+    const ctx = await setupFakeEngine({
+      steps: [{ toolCalls: [{ name: "read", arguments: '{"path":"README.md"}' }] }],
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), "hello\n", "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "hi", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("error");
+      expect(final.lastError).toContain("repeated the same tool call");
+      expect(ctx.adapter.callCount()).toBe(3);
+      expect(final.messages.filter((message) => message.role === "tool")).toHaveLength(2);
+      const assistants = final.messages.filter((message) => message.role === "assistant");
+      expect(assistants).toHaveLength(3);
+      expect(assistants[2]?.interrupted).toBe("error");
+      expect(assistants[2]?.toolCalls).toBeUndefined();
+      expect(assistants[2]?.usage?.outputTokens).toBeGreaterThan(0);
+      expect(final.usage.totalTokens).toBeGreaterThanOrEqual(3 * 50);
+      expect(eventsOfType(ctx.events, "run.completed")[0]).toMatchObject({ status: "error" });
+      expect(eventsOfType(ctx.events, "error").some((event) => event.code === "tool_loop")).toBe(true);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("a repeating two-tool cycle is also treated as a loop", async () => {
+    let calls = 0;
+    const ctx = await setupFakeEngine({
+      steps: () => {
+        calls += 1;
+        const call =
+          calls % 2 === 1
+            ? { name: "read", arguments: '{"path":"README.md"}' }
+            : { name: "glob", arguments: '{"pattern":"*.md"}' };
+        return { toolCalls: [call] };
+      },
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), "hello\n", "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "plan something", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("error");
+      expect(final.lastError).toContain("cycle of 2 tool calls");
+      expect(ctx.adapter.callCount()).toBe(6);
+      expect(final.messages.filter((message) => message.role === "tool")).toHaveLength(5);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("research subagents stop when they repeat the same tool call", async () => {
+    let subCalls = 0;
+    const ctx = await setupFakeEngine({
+      steps: (request) => {
+        if (request.tools.some((tool) => tool.name === "submit_plan")) {
+          const delegated = request.messages.some((message) => message.role === "tool" && message.toolName === "subagent");
+          if (!delegated) {
+            return {
+              toolCalls: [
+                {
+                  name: "subagent",
+                  arguments: JSON.stringify({ title: "Stuck reader", task: "Read README.md forever", access: "research" }),
+                },
+              ],
+            };
+          }
+          return { text: "The research helper got stuck, so here is what I know." };
+        }
+        subCalls += 1;
+        return { toolCalls: [{ name: "read", arguments: '{"path":"README.md"}' }] };
+      },
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), "hello\n", "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "Plan the feature", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("idle");
+      expect(subCalls).toBe(3);
+      expect(final.subagents[0]?.status).toBe("failed");
+      expect(final.subagents[0]?.error).toContain("repeated the same tool calls");
+      const subagentResult = final.messages.find((message) => message.role === "tool" && message.toolName === "subagent");
+      expect(subagentResult?.isError).toBe(true);
+      expect(final.messages.at(-1)?.content).toBe("The research helper got stuck, so here is what I know.");
+      expect(eventsOfType(ctx.events, "error").some((event) => event.code === "tool_loop")).toBe(true);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("research subagents stop at their step budget and report failure to the planner", async () => {
+    let subCalls = 0;
+    const ctx = await setupFakeEngine({
+      steps: (request) => {
+        if (request.tools.some((tool) => tool.name === "submit_plan")) {
+          const delegated = request.messages.some((message) => message.role === "tool" && message.toolName === "subagent");
+          if (!delegated) {
+            return {
+              toolCalls: [
+                {
+                  name: "subagent",
+                  arguments: JSON.stringify({ title: "Deep read", task: "Read README.md until told to stop", access: "research" }),
+                },
+              ],
+            };
+          }
+          return {
+            toolCalls: [
+              {
+                name: "submit_plan",
+                arguments: JSON.stringify({ goal: "g", summary: "s", tasks: [{ id: "t1", title: "t", description: "d" }] }),
+              },
+            ],
+          };
+        }
+        subCalls += 1;
+        return { toolCalls: [{ name: "read", arguments: JSON.stringify({ path: "README.md", offset: subCalls, limit: 1 }) }] };
+      },
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "README.md"), Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join("\n"), "utf8");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "Plan the feature", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("idle");
+      expect(final.mode).toBe("plan");
+      expect(final.plan?.goal).toBe("g");
+      expect(subCalls).toBe(PLAN_STEP_BUDGET);
+      expect(final.subagents).toHaveLength(1);
+      expect(final.subagents[0]?.status).toBe("failed");
+      expect(final.subagents[0]?.error).toContain(`after ${PLAN_STEP_BUDGET} steps without finishing`);
+      expect(
+        eventsOfType(ctx.events, "error").some((event) => event.code === "step_limit" && event.message.includes("Subagent stopped")),
+      ).toBe(true);
+      const subagentResult = final.messages.find((message) => message.role === "tool" && message.toolName === "subagent");
+      expect(subagentResult?.isError).toBe(true);
+      expect(subagentResult?.content).toContain("steps without finishing");
     } finally {
       await ctx.cleanup();
     }

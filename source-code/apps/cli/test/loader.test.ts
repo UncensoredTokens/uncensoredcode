@@ -8,12 +8,10 @@ import {
   loaderFrame,
   loaderInterval,
   loaderParts,
-  loaderSeed,
   loaderStill,
   loaderStyle,
-  pickLoaderPersona,
+  loaderTurnSeed,
   selectLoaderPersona,
-  type LoaderPhase,
 } from "../src/tui/loader.ts";
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -82,14 +80,14 @@ describe("loader catalog", () => {
   });
 
   test("selection is deterministic for the same seed and varies across seeds", () => {
-    const first = pickLoaderPersona({ sessionId: "sess-1", runId: "run-1", phase: "thinking" });
-    const again = pickLoaderPersona({ sessionId: "sess-1", runId: "run-1", phase: "thinking" });
+    const seed = loaderTurnSeed({ sessionId: "sess-1", runId: "turn-1" });
+    const first = selectLoaderPersona(seed);
+    const again = selectLoaderPersona(loaderTurnSeed({ sessionId: "sess-1", runId: "turn-1" }));
     expect(again.id).toBe(first.id);
-    expect(selectLoaderPersona(loaderSeed({ sessionId: "sess-1", runId: "run-1", phase: "thinking" }))).toBe(first);
 
     const picked = [];
     for (let index = 0; index < 24; index++) {
-      picked.push(pickLoaderPersona({ sessionId: `sess-${index}`, runId: `run-${index}`, phase: "thinking" }));
+      picked.push(selectLoaderPersona(loaderTurnSeed({ sessionId: `sess-${index}`, runId: `turn-${index}` })));
     }
     expect(new Set(picked.map((persona) => persona.name)).size).toBeGreaterThanOrEqual(6);
     expect(new Set(picked.map((persona) => persona.color)).size).toBeGreaterThanOrEqual(6);
@@ -97,39 +95,26 @@ describe("loader catalog", () => {
 
     const turns = new Set<string>();
     for (let turn = 0; turn < 12; turn++) {
-      turns.add(pickLoaderPersona({ sessionId: "sess-1", runId: "run-1", phase: "thinking", turn }).id);
+      turns.add(selectLoaderPersona(loaderTurnSeed({ sessionId: "sess-1", runId: `turn-${turn}` })).id);
     }
     expect(turns.size).toBeGreaterThanOrEqual(4);
-    expect(hashLoaderSeed("sess-1:run-1:thinking:")).toBe(hashLoaderSeed("sess-1:run-1:thinking:"));
-    expect(hashLoaderSeed("sess-1:run-1:thinking:")).not.toBe(hashLoaderSeed("sess-2:run-1:thinking:"));
+    expect(hashLoaderSeed("sess-1:turn-1")).toBe(hashLoaderSeed("sess-1:turn-1"));
+    expect(hashLoaderSeed("sess-1:turn-1")).not.toBe(hashLoaderSeed("sess-2:turn-1"));
   });
 
-  test("never immediately repeats a persona across phases, tools and requests", () => {
-    const phases: Array<{ phase: LoaderPhase; toolCallId?: string }> = [
-      { phase: "thinking" },
-      { phase: "planning" },
-      { phase: "tool", toolCallId: "call-1" },
-      { phase: "tool", toolCallId: "call-2" },
-      { phase: "compacting" },
-      { phase: "swarming" },
-    ];
+  test("one persona stays for a whole turn and never repeats between consecutive turns", () => {
     const run = () => {
       const picked: string[] = [];
       let lastId: string | undefined;
       for (let turn = 1; turn <= 12; turn++) {
-        const steps = turn % 2 === 0 ? [phases[0], phases[1]] : [phases[0], phases[2], phases[3], phases[4], phases[5]];
-        for (const step of steps) {
-          const persona = pickLoaderPersona({
-            sessionId: "sess-1",
-            runId: `run-${turn}`,
-            phase: step.phase,
-            toolCallId: step.toolCallId,
-            avoidId: lastId,
-          });
-          if (lastId !== undefined) expect(persona.id).not.toBe(lastId);
-          picked.push(persona.id);
-          lastId = persona.id;
-        }
+        const seed = loaderTurnSeed({ sessionId: "sess-1", runId: `turn-${turn}` });
+        const persona = selectLoaderPersona(seed, { avoidId: lastId });
+        if (lastId !== undefined) expect(persona.id).not.toBe(lastId);
+        // The turn seed has no phase/tool inputs, so it keeps resolving to the same persona.
+        expect(seed).toBe(`sess-1:turn-${turn}`);
+        expect(selectLoaderPersona(seed, { avoidId: lastId }).id).toBe(persona.id);
+        picked.push(persona.id);
+        lastId = persona.id;
       }
       return picked;
     };
@@ -138,8 +123,18 @@ describe("loader catalog", () => {
     expect(new Set(first).size).toBeGreaterThanOrEqual(8);
   });
 
+  test("turn seed is independent of phase and tool calls", () => {
+    const seed = loaderTurnSeed({ sessionId: "sess-1", runId: "turn-3" });
+    expect(seed).toBe("sess-1:turn-3");
+    expect(loaderTurnSeed({ sessionId: "sess-1" })).toBe("sess-1:");
+    expect(loaderTurnSeed({ sessionId: "sess-1", runId: "turn-3" })).toBe(seed);
+    const persona = selectLoaderPersona(seed, { avoidId: "mochi" });
+    expect(persona.id).not.toBe("mochi");
+    expect(selectLoaderPersona(seed, { avoidId: "mochi" }).id).toBe(persona.id);
+  });
+
   test("avoidId shifts deterministically when the hash lands on the previous persona", () => {
-    const seed = loaderSeed({ sessionId: "sess-9", runId: "run-3", phase: "tool", toolCallId: "call-7" });
+    const seed = loaderTurnSeed({ sessionId: "sess-9", runId: "turn-3" });
     for (const persona of LOADER_PERSONAS) {
       const next = selectLoaderPersona(seed, { avoidId: persona.id });
       expect(next.id).not.toBe(persona.id);

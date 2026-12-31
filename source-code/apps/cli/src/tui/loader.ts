@@ -22,15 +22,7 @@ export interface LoaderSelection {
   context: string;
 }
 
-export interface LoaderSeedInput {
-  sessionId: string;
-  runId?: string;
-  phase: LoaderPhase;
-  toolCallId?: string;
-}
-
 export interface LoaderSelectOptions {
-  turn?: number;
   avoidId?: string;
 }
 
@@ -113,8 +105,12 @@ function clipText(text: string, max: number): string {
   return `${chars.slice(0, max - 1).join("")}…`;
 }
 
-export function loaderSeed(input: LoaderSeedInput): string {
-  return `${input.sessionId}:${input.runId ?? ""}:${input.phase}:${input.toolCallId ?? ""}`;
+/**
+ * Seed for the persona shown during a whole turn/run. It deliberately excludes the
+ * phase and tool call so the same persona stays on screen while the activity changes.
+ */
+export function loaderTurnSeed(input: { sessionId: string; runId?: string }): string {
+  return `${input.sessionId}:${input.runId ?? ""}`;
 }
 
 export function hashLoaderSeed(seed: string): number {
@@ -128,17 +124,12 @@ export function hashLoaderSeed(seed: string): number {
 
 export function selectLoaderPersona(seed: string, options: LoaderSelectOptions = {}): LoaderPersona {
   const total = LOADER_PERSONAS.length;
-  const turn = Number.isFinite(options.turn) ? Math.floor(options.turn as number) : 0;
-  let index = hashLoaderSeed(`${seed}:${turn}`) % total;
+  let index = hashLoaderSeed(seed) % total;
   if (options.avoidId && total > 1 && LOADER_PERSONAS[index].id === options.avoidId) {
-    const offset = 1 + (hashLoaderSeed(`${seed}:shift:${turn}`) % (total - 1));
+    const offset = 1 + (hashLoaderSeed(`${seed}:shift`) % (total - 1));
     index = (index + offset) % total;
   }
   return LOADER_PERSONAS[index];
-}
-
-export function pickLoaderPersona(input: LoaderSeedInput & LoaderSelectOptions): LoaderPersona {
-  return selectLoaderPersona(loaderSeed(input), { turn: input.turn, avoidId: input.avoidId });
 }
 
 export function loaderStyle(persona: LoaderPersona): LoaderStyle {

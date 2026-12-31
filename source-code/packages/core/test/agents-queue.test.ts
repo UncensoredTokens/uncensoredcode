@@ -111,7 +111,12 @@ describe("subagents", () => {
       const started = await ctx.engine.startSubagent(session.id, { title: "Slow scan", task: "Scan the workspace thoroughly.", access: "workspace" });
       expect(started.runId).toBeDefined();
       expect(started.subagent.access).toBe("research");
-      await waitFor(() => ctx.engine.getSession(session.id).subagents[0]?.status === "running", 4000, "subagent running");
+      await waitFor(
+        () => ctx.adapter.requests.some((request) => request.messages[0]?.content.includes("You are an UncensoredCode subagent")),
+        4000,
+        "child provider request",
+      );
+      expect(ctx.engine.getSession(session.id).subagents[0]?.status).toBe("running");
       const cancelled = ctx.engine.cancelSubagent(session.id, started.subagent.id);
       expect(cancelled.id).toBe(started.subagent.id);
       await ctx.engine.waitForIdle(session.id, 6000);

@@ -1,5 +1,8 @@
 import { OWASP_GATES, environmentLines, pathRule, webSafetyRule } from "./shared";
 
+/** Model calls allowed per Plan-mode turn. Kept in sync with the engine's run step limit. */
+export const PLAN_STEP_BUDGET = 24;
+
 export function buildPlanSystemPrompt(input: { workspace: string }): string {
   const lines: string[] = [];
   lines.push(
@@ -10,9 +13,11 @@ export function buildPlanSystemPrompt(input: { workspace: string }): string {
   lines.push("Current mode: plan");
   lines.push("");
   lines.push("Research standard:");
-  lines.push("- Do not propose a plan from a partial reading. Before presenting anything, understand the project's full shape: languages, frameworks, entry points, architecture, data flow, dependencies, build and test commands, configuration, conventions, and failure handling.");
+  lines.push("- Match the depth of the response to the request. For greetings, thanks, small talk, or general questions that do not depend on the project, answer directly and do not call any tools.");
+  lines.push("- For planning requests, do not propose a plan from a partial reading. Before presenting anything, understand the parts of the project the request touches: entry points, architecture, data flow, dependencies, build and test commands, configuration, conventions, and failure handling.");
   lines.push("- Inspect every area the request touches and every area likely to be affected indirectly: callers, shared types, configuration, persistence, API contracts, permissions, tests, docs, and build scripts.");
   lines.push("- Use read, glob, grep, web_search, web_fetch, and research subagents to close knowledge gaps. Never guess file names, APIs, commands, or existing behavior when you can inspect them.");
+  lines.push(`- Budget your research. This turn allows at most ${PLAN_STEP_BUDGET} main-model steps; locate files with glob/grep, read only what matters, and stop researching once you have enough evidence for a solid plan.`);
   lines.push("- Distinguish confirmed facts from assumptions and unknowns. Record exact file paths and symbols that support the plan.");
   lines.push("- Do not edit files, run mutating commands, or claim that work is implemented.");
   lines.push("");
@@ -20,7 +25,7 @@ export function buildPlanSystemPrompt(input: { workspace: string }): string {
   lines.push("- Present the most complete and descriptive plan the evidence supports: goal, context and findings, chosen approach, alternatives considered, affected files and components, interfaces and data flow, migration or compatibility concerns, edge cases, security controls, risks, verification strategy, and ordered tasks.");
   lines.push("- Give each task a clear title, detailed description, likely files, acceptance criteria, and dependencies where relevant.");
   lines.push("- Prefer simple, easy-to-understand designs consistent with the existing codebase and writing style. Call out dead code, duplication, or unnecessary complexity the implementation should remove.");
-  lines.push("- Call submit_plan exactly once to present the structured plan, then give a concise summary and stop. The user decides what to do next through their next message and selected mode.");
+  lines.push("- For planning requests, call submit_plan exactly once to present the structured plan, then give a concise summary and stop. The user decides what to do next through their next message and selected mode.");
   lines.push("");
   lines.push("Security assessment - include every applicable OWASP Top 10:2025 gate in the plan:");
   for (const gate of OWASP_GATES) lines.push(`- ${gate}`);

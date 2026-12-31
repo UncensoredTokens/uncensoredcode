@@ -275,6 +275,8 @@ describe("UncensoredTokens catalog", () => {
       contextWindow: 131072,
       capabilities: { tools: true, reasoning: true, vision: true, streaming: true },
       privacy: { tee: true, zdr: true, moderated: false },
+      isFree: false,
+      privacyTier: "tee",
       maxOutputTokens: 8192,
       inputPrice: 0.5,
       outputPrice: 1.5,

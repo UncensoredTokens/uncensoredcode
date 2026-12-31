@@ -32,9 +32,23 @@ function fitParts(parts: HintPart[], maxWidth: number, separator: string): HintP
   return out;
 }
 
-function buildHint(hint: ComposerHint, draftEmpty: boolean, maxWidth: number): { parts: HintPart[]; separator: string } {
+function buildHint(hint: ComposerHint, draftEmpty: boolean, maxWidth: number, cancelling: boolean): { parts: HintPart[]; separator: string } {
   let separator = " · ";
   let parts: HintPart[] = [];
+  if (cancelling && hint.kind === "running") {
+    return {
+      parts: fitParts(
+        [
+          { text: "stopping run…" },
+          { key: "esc", text: " force stop" },
+          { key: "ctrl+c", text: " quit" },
+        ],
+        maxWidth,
+        separator,
+      ),
+      separator,
+    };
+  }
   switch (hint.kind) {
     case "completion":
       separator = "   ";
@@ -90,9 +104,19 @@ function buildHint(hint: ComposerHint, draftEmpty: boolean, maxWidth: number): {
   return { parts: fitParts(parts, maxWidth, separator), separator };
 }
 
-export function HintBar({ hint, draftEmpty, width }: { hint: ComposerHint; draftEmpty: boolean; width: number }) {
+export function HintBar({
+  hint,
+  draftEmpty,
+  width,
+  cancelling = false,
+}: {
+  hint: ComposerHint;
+  draftEmpty: boolean;
+  width: number;
+  cancelling?: boolean;
+}) {
   const maxWidth = Math.max(20, width - 2);
-  const { parts, separator } = buildHint(hint, draftEmpty, maxWidth);
+  const { parts, separator } = buildHint(hint, draftEmpty, maxWidth, cancelling);
   const flat: Array<{ key: string; content: string }> = [];
   if (parts.length === 0) {
     flat.push({ key: "empty", content: separator });

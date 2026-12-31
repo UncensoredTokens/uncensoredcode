@@ -234,6 +234,15 @@ function UserView({
   );
 }
 
+/** Whether an item renders something in the timeline (plan items live in PlanPanel). */
+function timelineItemVisible(item: TimelineItem): boolean {
+  if (item.kind === "plan") return false;
+  if (item.kind === "assistant") {
+    return item.text.trim().length > 0 || item.reasoning.trim().length > 0 || item.streaming || Boolean(item.interrupted);
+  }
+  return true;
+}
+
 function AssistantView({
   item,
   showReasoning,
@@ -247,6 +256,8 @@ function AssistantView({
   const hasText = item.text.trim().length > 0;
   const hasReasoning = item.reasoning.trim().length > 0;
   const interruptedLabel = item.interrupted === "cancelled" ? "stopped" : item.interrupted === "error" ? "incomplete" : undefined;
+  // Tool-only steps carry no prose; showing their bare header just clutters the window.
+  if (!timelineItemVisible(item)) return null;
   return (
     <box style={{ flexDirection: "column", marginTop: 1 }}>
       <text>
@@ -603,7 +614,7 @@ export interface TimelineProps {
 }
 
 export function Timeline({ scrollRef, items, width, toolsExpanded, showReasoning, emptyState, onUserMessageMenu }: TimelineProps) {
-  const hasContent = items.some((item) => item.kind !== "notice");
+  const hasContent = items.some((item) => item.kind !== "notice" && timelineItemVisible(item));
   const stoppedTurns = useMemo(() => stoppedTurnsFor(items), [items]);
   const stoppedByIndex = useMemo(() => {
     const map = new Map<number, StoppedTurn>();
