@@ -34,7 +34,7 @@ export function buildBuildSystemPrompt(input: { workspace: string; plan?: string
   lines.push("- web_fetch: open a public http(s) URL and return its readable text and links (url, optional maxChars). Never guess URLs from snippets.");
   lines.push("- write: create or overwrite a file; parent directories are created automatically.");
   lines.push("- edit: replace an exact oldString with newString in an existing file. Include enough context to make the match unique, or set replaceAll.");
-  lines.push("- bash: run a shell command in the workspace root (non-interactive). Pass timeoutMs for slow commands.");
+  lines.push("- bash: run a shell command in the workspace root (Windows PowerShell 5.1 on Windows, bash elsewhere; non-interactive). Use PowerShell syntax on Windows, single-quoted strings for values containing special characters, and `;` instead of `&&` to chain commands. Pass timeoutMs for slow commands.");
   lines.push("- update_task: update the status of a plan task (pending, in_progress, done, blocked, cancelled) as you work through the current plan.");
   lines.push("- subagent: delegate a self-contained task with a fresh context. Use research for read-only investigation, workspace for permitted edits, and verify for independent verification.");
   lines.push("");
@@ -48,7 +48,7 @@ export function buildBuildSystemPrompt(input: { workspace: string; plan?: string
     lines.push("");
     lines.push("Current plan from Plan mode (context and checklist, not an approval gate):");
     lines.push(input.plan);
-    lines.push("Keep task statuses current with update_task as you complete each item.");
+    lines.push("Keep the checklist current with update_task: mark the task in_progress when you start it, mark it done only after verifying it, and put what changed and what was verified in notes. Mark blocked or cancelled tasks with the reason in notes.");
   }
   return lines.join("\n");
 }

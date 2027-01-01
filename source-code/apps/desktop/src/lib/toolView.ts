@@ -85,7 +85,10 @@ export function extractToolView(name: string, rawArgs: string, rawResult?: strin
   } else if (toolName === "update_task") {
     const id = pickString(args, ["taskId", "task_id", "id"]);
     const status = pickString(args, ["status"]);
-    summary = [id, status ? `→ ${status}` : ""].filter(Boolean).join(" ") || "Update task";
+    const outcome = /^Task\s+\S+\s+"([^"]+)"\s*->\s*(\w+)/.exec(resultText.trim());
+    const label = outcome?.[1] ?? id;
+    const nextStatus = outcome?.[2] ?? status;
+    summary = [label, nextStatus ? `→ ${nextStatus}` : ""].filter(Boolean).join(" ") || "Update task";
   } else {
     summary = path ? shortPath(path) : compactJson(rawArgs, 80);
   }

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { DEFAULT_CONFIG, UNCENSOREDCODE_VERSION, type ProviderConfig, type UncensoredCodeEvent } from "@uncensoredcode/protocol";
 import { UncensoredCodeEngine, type CreateProviderInput, type StepLimits } from "../src";
 import { forceRemoveDir } from "../src/checkpoints";
@@ -17,6 +17,8 @@ import {
   type FakeAdapter,
   type FakeAdapterOptions,
 } from "./helpers";
+
+setDefaultTimeout(20000);
 
 function fakeConfig(id: string): ProviderConfig {
   return {
@@ -1103,6 +1105,7 @@ describe("engine sessions and agent loop", () => {
       const final = ctx.engine.getSession(session.id);
       expect(final.status).toBe("idle");
       expect(final.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+      expect(final.messages[1]?.interrupted).toBe("cancelled");
       expect(final.messages[2]?.interrupted).toBe("cancelled");
       expect(final.messages[2]?.content).toContain("Tool call cancelled");
       const completed = eventsOfType(ctx.events, "run.completed");
@@ -1141,7 +1144,9 @@ describe("engine sessions and agent loop", () => {
       await ctx.engine.cancel(session.id);
       const final = ctx.engine.getSession(session.id);
       expect(final.status).toBe("idle");
-      expect(final.messages.map((m) => m.role)).toEqual(["user"]);
+      expect(final.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      expect(final.messages[1]?.interrupted).toBe("cancelled");
+      expect(final.messages[1]?.content).toBe("");
       expect(eventsOfType(ctx.events, "run.completed")[0].status).toBe("cancelled");
       await ctx.engine.sendMessage(session.id, { text: "now work" });
       await ctx.engine.waitForIdle(session.id);
@@ -1207,10 +1212,12 @@ describe("engine sessions and agent loop", () => {
       await ctx.engine.waitForIdle(session.id);
       const final = ctx.engine.getSession(session.id);
       expect(final.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "tool"]);
+      expect(final.messages[1]?.interrupted).toBe("cancelled");
       const tools = final.messages.filter((message) => message.role === "tool");
       expect(tools.every((message) => message.interrupted === "cancelled")).toBe(true);
       expect(tools.every((message) => message.content.includes("Tool call cancelled"))).toBe(true);
       expect(eventsOfType(ctx.events, "tool.completed").filter((event) => event.interrupted === "cancelled")).toHaveLength(2);
+      expect(eventsOfType(ctx.events, "message.completed").some((event) => event.message.id === final.messages[1]?.id && event.message.interrupted === "cancelled")).toBe(true);
     } finally {
       await ctx.cleanup();
     }
@@ -1550,6 +1557,104 @@ describe("engine persistence and lifecycle", () => {
       expect(loaded.messages.length).toBe(1);
       expect(loaded.usage).toEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
       await engine2.close();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("read-only tool batches run in parallel while preserving transcript order", async () => {
+    const ctx = await setupFake({
+      steps: [
+        {
+          toolCalls: [
+            { id: "r1", name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+            { id: "r2", name: "read", arguments: JSON.stringify({ path: "b.txt" }) },
+          ],
+        },
+        { text: "both read" },
+      ],
+    });
+    try {
+      writeFileSync(path.join(ctx.workspace, "a.txt"), "alpha\n");
+      writeFileSync(path.join(ctx.workspace, "b.txt"), "beta\n");
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "read both", autoApprove: true });
+      await ctx.engine.waitForIdle(session.id);
+      const events = ctx.events;
+      const started = events.filter((event) => event.type === "tool.started");
+      const completed = events.filter((event) => event.type === "tool.completed");
+      expect(started.map((event) => event.type === "tool.started" && event.toolCallId)).toEqual(["r1", "r2"]);
+      expect(completed.map((event) => event.type === "tool.completed" && event.toolCallId)).toEqual(["r1", "r2"]);
+      const lastStartedIndex = events.findLastIndex((event) => event.type === "tool.started");
+      const firstCompletedIndex = events.findIndex((event) => event.type === "tool.completed");
+      expect(lastStartedIndex).toBeLessThan(firstCompletedIndex);
+      const tools = ctx.engine.getSession(session.id).messages.filter((message) => message.role === "tool");
+      expect(tools.map((message) => message.toolCallId)).toEqual(["r1", "r2"]);
+      expect(tools[0]?.content).toContain("alpha");
+      expect(tools[1]?.content).toContain("beta");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("bash output streams through tool.delta events and reuses the shell", async () => {
+    const command =
+      process.platform === "win32"
+        ? "Write-Output first; Start-Sleep -Milliseconds 180; Write-Output second"
+        : "echo first; sleep 0.18; echo second";
+    const ctx = await setupFake({
+      steps: [
+        { toolCalls: [{ id: "b1", name: "bash", arguments: JSON.stringify({ command }) }] },
+        { toolCalls: [{ id: "b2", name: "bash", arguments: JSON.stringify({ command: "echo third" }) }] },
+        { text: "done" },
+      ],
+    });
+    try {
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "run commands", autoApprove: true });
+      await ctx.engine.waitForIdle(session.id);
+      const deltas = eventsOfType(ctx.events, "tool.delta");
+      expect(deltas.some((event) => event.toolCallId === "b1" && event.delta.includes("first"))).toBe(true);
+      const streamed = deltas.filter((event) => event.toolCallId === "b1").map((event) => event.delta).join("");
+      expect(streamed).toContain("first");
+      const tools = ctx.engine.getSession(session.id).messages.filter((message) => message.role === "tool");
+      expect(tools).toHaveLength(2);
+      expect(tools[0]?.content).toContain("first");
+      expect(tools[0]?.content).toContain("second");
+      expect(tools[1]?.content).toContain("third");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("subagent tool calls record their originating tool call id", async () => {
+    const ctx = await setupFake({
+      steps: (request) => {
+        const system = request.messages[0]?.role === "system" ? request.messages[0].content : "";
+        if (system.startsWith("You are an UncensoredCode subagent")) return { text: "Scanned the workspace." };
+        const last = request.messages[request.messages.length - 1];
+        if (last?.role === "tool") return { text: "subagent finished" };
+        return {
+          toolCalls: [
+            {
+              id: "call_sub_1",
+              name: "subagent",
+              arguments: JSON.stringify({ title: "Scan files", task: "List the workspace files.", access: "research" }),
+            },
+          ],
+        };
+      },
+    });
+    try {
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "delegate the scan", autoApprove: true });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.subagents).toHaveLength(1);
+      expect(final.subagents[0]?.toolCallId).toBe("call_sub_1");
+      expect(final.subagents[0]?.status).toBe("done");
+      expect(final.subagents[0]?.summary).toContain("Scanned the workspace.");
+      expect(final.messages.some((message) => message.role === "assistant" && message.toolCalls?.some((call) => call.id === "call_sub_1"))).toBe(true);
     } finally {
       await ctx.cleanup();
     }

@@ -574,6 +574,10 @@ describe("plan mode without approval gates", () => {
       expect(final.mode).toBe("build");
       expect(final.plan?.tasks[0].status).toBe("done");
       expect(final.plan?.tasks[0].notes).toBe("Implemented and verified");
+      const toolResults = final.messages.filter((message) => message.role === "tool");
+      expect(toolResults.some((message) => message.content.includes('Task t1 "Write hello.ts" -> done.'))).toBe(true);
+      expect(toolResults.some((message) => message.content.includes("Notes: Implemented and verified"))).toBe(true);
+      expect(toolResults.some((message) => message.content.includes('Task t1 "Write hello.ts" -> in_progress.'))).toBe(true);
       const buildRequest = ctx.adapter.requests.find((request) => request.tools.some((tool) => tool.name === "update_task"));
       expect(buildRequest?.messages[0].content).toContain("Current plan from Plan mode");
       expect(buildRequest?.messages[0].content).not.toContain("Approved plan");

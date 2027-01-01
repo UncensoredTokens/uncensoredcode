@@ -394,6 +394,16 @@ export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeE
       };
       return next;
     }
+    case "tool.delta": {
+      const runningIndex = items.findLastIndex((item) => item.kind === "tool" && item.toolCallId === event.toolCallId && item.status === "running");
+      if (runningIndex === -1) return items;
+      const current = items[runningIndex];
+      if (current.kind !== "tool") return items;
+      const result = `${current.result ?? ""}${event.delta}`;
+      const next = [...items];
+      next[runningIndex] = { ...current, result: result.length > 24000 ? result.slice(-24000) : result };
+      return next;
+    }
     case "tool.completed": {
       const status = event.interrupted === "cancelled" ? "cancelled" : event.isError ? "error" : "done";
       const runningIndex = items.findLastIndex((item) => item.kind === "tool" && item.toolCallId === event.toolCallId && item.status === "running");

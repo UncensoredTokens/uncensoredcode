@@ -324,6 +324,8 @@ function ToolView({
   const resultLines = (item.result ?? "").replace(/\r\n?/g, "\n").split("\n");
   const maxArgs = 8;
   const maxResult = 14;
+  const visibleResultLines = item.status === "running" ? resultLines.slice(-maxResult) : resultLines.slice(0, maxResult);
+  const hiddenResultLines = resultLines.length - visibleResultLines.length;
 
   return (
     <box
@@ -378,7 +380,10 @@ function ToolView({
               <text fg={theme.textFaint} attributes={TextAttributes.ITALIC}>
                 result
               </text>
-              {resultLines.slice(0, maxResult).map((line, index) => (
+              {hiddenResultLines > 0 && item.status === "running" ? (
+                <text fg={theme.textFaint}>… {hiddenResultLines} earlier lines</text>
+              ) : null}
+              {visibleResultLines.map((line, index) => (
                 <text
                   key={index}
                   fg={item.status === "error" ? theme.rose : item.status === "cancelled" ? theme.amber : theme.textDim}
@@ -387,8 +392,8 @@ function ToolView({
                   {truncate(line, Math.max(40, width - 8)) || " "}
                 </text>
               ))}
-              {resultLines.length > maxResult ? (
-                <text fg={theme.textFaint}>… {resultLines.length - maxResult} more lines</text>
+              {hiddenResultLines > 0 && item.status !== "running" ? (
+                <text fg={theme.textFaint}>… {hiddenResultLines} more lines</text>
               ) : null}
             </box>
           ) : null}

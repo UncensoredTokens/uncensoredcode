@@ -48,6 +48,8 @@ export interface LiveTool {
   arguments: string;
   summary?: string;
   result?: string;
+  output?: string;
+  outputChars?: number;
   isError?: boolean;
   status: "running" | "done" | "error" | "cancelled";
   startedAt: number;
@@ -465,6 +467,25 @@ function reduceEvent(prev: UncensoredCodeStore, ev: UncensoredCodeEvent): Uncens
         const exists = live.tools.some((item) => item.id === ev.toolCallId);
         return { ...live, tools: exists ? live.tools.map((item) => (item.id === ev.toolCallId ? { ...item, ...tool } : item)) : [...live.tools, tool] };
       });
+      return { ...prev, liveRuns };
+    }
+
+    case "tool.delta": {
+      if (!sid) return prev;
+      const live = prev.liveRuns[sid];
+      if (!live || !live.tools.some((item) => item.id === ev.toolCallId && item.status === "running")) return prev;
+      const liveRuns = patchLiveRun(prev.liveRuns, sid, (current) => ({
+        ...current,
+        tools: current.tools.map((item) => {
+          if (item.id !== ev.toolCallId || item.status !== "running") return item;
+          const output = `${item.output ?? ""}${ev.delta}`;
+          return {
+            ...item,
+            output: output.length > 24000 ? output.slice(-24000) : output,
+            outputChars: (item.outputChars ?? 0) + ev.delta.length,
+          };
+        }),
+      }));
       return { ...prev, liveRuns };
     }
 

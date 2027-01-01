@@ -45,7 +45,8 @@ export function PlanTaskRow({ task, index, compact }: { task: PlanTask; index?: 
         <div className="plan-task-title" title={compact ? task.description : undefined}>
           {task.title || "Untitled task"}
         </div>
-        {!compact && task.description && <p className="plan-task-desc">{task.description}</p>}
+        {task.description && task.description !== task.title && <p className="plan-task-desc">{task.description}</p>}
+        {compact && task.notes && <div className="plan-task-notes">{task.notes}</div>}
         {!compact && hasExtra && (
           <div className="plan-task-extra">
             {task.owner && <span className="plan-task-owner">{task.owner}</span>}

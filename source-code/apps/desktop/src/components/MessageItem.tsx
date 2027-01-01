@@ -240,7 +240,17 @@ export function UserMessage({
   );
 }
 
-export function OrphanToolMessage({ message, toolsExpanded }: { message: Message; toolsExpanded: boolean }) {
+export function OrphanToolMessage({
+  message,
+  toolsExpanded,
+  revealAll,
+  stoppedCollapsed,
+}: {
+  message: Message;
+  toolsExpanded: boolean;
+  revealAll?: boolean;
+  stoppedCollapsed?: boolean;
+}) {
   const result = message.content ?? "";
   return (
     <article className="msg msg-tool">
@@ -250,8 +260,8 @@ export function OrphanToolMessage({ message, toolsExpanded }: { message: Message
           rawArgs="{}"
           rawResult={result}
           isError={message.isError}
-          status={message.isError ? "error" : "done"}
-          defaultExpanded={toolsExpanded}
+          status={message.interrupted === "cancelled" ? "cancelled" : message.isError ? "error" : "done"}
+          defaultExpanded={stoppedCollapsed ? false : toolsExpanded || Boolean(revealAll)}
         />
       </div>
     </article>
@@ -265,6 +275,7 @@ export function AssistantMessage({
   showReasoning,
   toolsExpanded,
   revealAll,
+  stoppedCollapsed,
 }: {
   message: Message;
   toolResults: Map<string, Message>;
@@ -272,6 +283,7 @@ export function AssistantMessage({
   showReasoning: boolean;
   toolsExpanded: boolean;
   revealAll?: boolean;
+  stoppedCollapsed?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -312,8 +324,8 @@ export function AssistantMessage({
           tools={tools}
           reasoning={reasoning}
           showReasoning={showReasoning}
-          defaultExpanded={(toolsExpanded && tools.length > 0) || Boolean(revealAll)}
-          revealAll={revealAll}
+          defaultExpanded={stoppedCollapsed ? false : (toolsExpanded && tools.length > 0) || Boolean(revealAll)}
+          revealAll={stoppedCollapsed ? false : revealAll}
         />
         {(content.trim().length > 0 || message.interrupted) && (
           <AgentResponse

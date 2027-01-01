@@ -164,6 +164,7 @@ import {
 } from "./prompt";
 import { PLAN_STEP_BUDGET, isPlanSmallTalk } from "./prompts/plan";
 import { buildVerifierSystemPrompt } from "./prompts/verifier";
+import { ShellSession } from "./shell";
 import {
   FallbackSecretStore,
   PROVIDERS_FILE,
@@ -196,6 +197,7 @@ import {
   summarizeToolCall,
   toolDefinitionsForMode,
   toolDefinitionsForNames,
+  type ToolResult,
 } from "./tools";
 import {
   EngineError,
@@ -298,6 +300,11 @@ interface ToolRunResult {
   output: string;
   isError: boolean;
   submittedPlan?: boolean;
+}
+
+interface ToolOutputRelay {
+  onOutput: (chunk: string) => void;
+  flush: () => void;
 }
 
 interface AgentStartOptions {
@@ -423,6 +430,7 @@ function verificationVerdict(summary: string | undefined): "pass" | "fail" | und
 function isMutatingBashCommand(command: string): boolean {
   return (
     /(^|[;&|]\s*)(rm|rmdir|mv|cp|mkdir|touch|chmod|chown|tee|truncate|install|patch)\b/i.test(command) ||
+    /(^|[;&|]\s*)(Remove-Item|Set-Content|Add-Content|Out-File|New-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|Expand-Archive|Compress-Archive)\b/i.test(command) ||
     /(^|[;&|]\s*)sed\s+-[^\s]*i/i.test(command) ||
     /(^|[;&|]\s*)git\s+(apply|am|checkout|switch|reset|clean|commit|merge|rebase|cherry-pick|restore|stash)\b/i.test(command) ||
     /(^|[;&|]\s*)(npm|pnpm|yarn|bun)\s+(add|install|i|ci|remove|rm|uninstall|upgrade|update)\b/i.test(command) ||
@@ -431,6 +439,8 @@ function isMutatingBashCommand(command: string): boolean {
     /(^|[^<])>{1,2}\s*[^&]/i.test(command)
   );
 }
+
+const PARALLEL_SAFE_TOOLS = new Set<string>(["read", "glob", "grep", "web_search", "web_fetch"]);
 
 export class UncensoredCodeEngine {
   private options: EngineOptions;
@@ -448,6 +458,7 @@ export class UncensoredCodeEngine {
   private runs = new Map<string, RunContext>();
   private approvals = new Map<string, ApprovalEntry & { run: RunContext }>();
   private subagentRuns = new Map<string, SubagentControl>();
+  private shells = new Map<string, ShellSession>();
   private queueDraining = new Set<string>();
   private modelCache = new Map<string, { models: ModelInfo[]; fetchedAt: number }>();
   private utEntitlementsCache = new Map<string, { data: UtEntitlements; fetchedAt: number }>();
@@ -566,6 +577,8 @@ export class UncensoredCodeEngine {
       }
     }
     this.utConnectFlows.clear();
+    for (const shell of this.shells.values()) shell.dispose();
+    this.shells.clear();
     try {
       this.store.close();
     } catch {
@@ -1653,6 +1666,7 @@ export class UncensoredCodeEngine {
       status: record.status,
       createdAt: record.createdAt,
     };
+    if (record.toolCallId) summary.toolCallId = record.toolCallId;
     if (record.activity) summary.activity = record.activity;
     if (record.summary !== undefined) summary.summary = record.summary;
     if (record.error !== undefined) summary.error = record.error;
@@ -2013,12 +2027,15 @@ export class UncensoredCodeEngine {
 
   async deleteSession(id: string): Promise<void> {
     this.assertReady();
-    this.requireSession(id);
+    const session = this.requireSession(id);
     const run = this.runs.get(id);
     if (run) {
       this.cancelRun(run);
       await Promise.race([run.done.catch(() => undefined), new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
     }
+    for (const agent of session.subagents) this.disposeShell(`subagent:${agent.id}`);
+    for (const worker of session.swarm?.workers ?? []) this.disposeShell(`swarm:${worker.id}`);
+    this.disposeShell(`session:${id}`);
     this.sessions.delete(id);
     this.store.delete(id);
     forceRemoveDir(checkpointRepoDir(this.home, id));
@@ -2496,7 +2513,7 @@ export class UncensoredCodeEngine {
     reasoning: string,
     interrupted: "cancelled" | "error",
   ): void {
-    if ((!text && !reasoning) || session.messages.some((message) => message.id === messageId)) return;
+    if ((!text && !reasoning && interrupted !== "cancelled") || session.messages.some((message) => message.id === messageId)) return;
     const message: Message = {
       id: messageId,
       role: "assistant",
@@ -2591,8 +2608,31 @@ export class UncensoredCodeEngine {
     return changed;
   }
 
+  private markCancelledTurnAssistant(session: SessionRecord, runId: string, turnStartIndex: number): void {
+    let target: Message | undefined;
+    for (let index = session.messages.length - 1; index >= turnStartIndex; index--) {
+      if (session.messages[index].role === "assistant") {
+        target = session.messages[index];
+        break;
+      }
+    }
+    if (!target) {
+      target = { id: newId("msg"), role: "assistant", content: "", createdAt: nowIso(), model: session.modelId, interrupted: "cancelled" };
+      session.messages.push(target);
+    } else if (target.interrupted === "cancelled") {
+      return;
+    } else {
+      target.interrupted = "cancelled";
+    }
+    session.updatedAt = nowIso();
+    this.save(session);
+    this.emit({ type: "message.completed", sessionId: session.id, runId, message: deepClone(target) });
+    this.emitSessionUpdated(session, runId);
+  }
+
   private async executeRun(run: RunContext, session: SessionRecord, userText: string): Promise<void> {
     const signal = run.abort.signal;
+    const turnStartIndex = session.messages.length;
     let runStatus: "completed" | "cancelled" | "error" = "completed";
     let runError: string | undefined;
     let verificationNudge: string | undefined;
@@ -2862,20 +2902,47 @@ export class UncensoredCodeEngine {
         let stopAfterTools = false;
         let cancelledInTools = false;
         const handledCalls = new Set<string>();
-        for (const call of calls) {
+        const parallelBatch = calls.length > 1 && calls.every((call) => this.toolCallCanRunInParallel(run, session, call));
+        const parallelOutcomes = parallelBatch
+          ? await Promise.all(
+              calls.map(async (call) => {
+                try {
+                  return { result: await this.runToolCall(run, session, call) };
+                } catch (err) {
+                  return { error: err };
+                }
+              }),
+            )
+          : undefined;
+        for (let callIndex = 0; callIndex < calls.length; callIndex++) {
+          const call = calls[callIndex];
           if (run.cancelled || signal.aborted) {
             cancelledInTools = true;
             break;
           }
           let result: ToolRunResult;
-          try {
-            result = await this.runToolCall(run, session, call);
-          } catch (err) {
-            if (run.cancelled || signal.aborted || (err instanceof EngineError && err.code === "cancelled")) {
-              cancelledInTools = true;
-              break;
+          const outcome = parallelOutcomes?.[callIndex];
+          if (outcome) {
+            if (outcome.result) {
+              result = outcome.result;
+            } else {
+              const err = outcome.error;
+              if (run.cancelled || signal.aborted || (err instanceof EngineError && err.code === "cancelled")) {
+                cancelledInTools = true;
+                break;
+              }
+              result = { output: `Tool "${call.name}" failed: ${errorMessage(err)}`, isError: true };
             }
-            result = { output: `Tool "${call.name}" failed: ${errorMessage(err)}`, isError: true };
+          } else {
+            try {
+              result = await this.runToolCall(run, session, call);
+            } catch (err) {
+              if (run.cancelled || signal.aborted || (err instanceof EngineError && err.code === "cancelled")) {
+                cancelledInTools = true;
+                break;
+              }
+              result = { output: `Tool "${call.name}" failed: ${errorMessage(err)}`, isError: true };
+            }
           }
           if (run.mode === "build" && !result.isError) {
             let mutates = call.name === "write" || call.name === "edit";
@@ -2941,6 +3008,7 @@ export class UncensoredCodeEngine {
     }
     try {
       if (run.cancelled && runStatus === "completed") runStatus = "cancelled";
+      if (runStatus === "cancelled") this.markCancelledTurnAssistant(session, run.runId, turnStartIndex);
       if (runStatus === "cancelled") {
         session.status = "idle";
       } else if (runStatus === "error") {
@@ -3129,6 +3197,14 @@ export class UncensoredCodeEngine {
     if (parsed.args) {
       const summary = summarizeToolCall(call.name, parsed.args, argumentsString);
       if (summary) started.summary = summary;
+      if (call.name === "update_task" && session.plan) {
+        const taskId = typeof parsed.args.taskId === "string" ? parsed.args.taskId.trim() : "";
+        const task = session.plan.tasks.find((item) => item.id === taskId);
+        if (task) {
+          const status = typeof parsed.args.status === "string" ? parsed.args.status : "updated";
+          started.summary = `${task.title} → ${status}`;
+        }
+      }
     }
     this.emit(started);
     if (parsed.error !== undefined || !parsed.args) {
@@ -3145,10 +3221,12 @@ export class UncensoredCodeEngine {
     if (run.mode === "build" && name === "submit_plan") {
       return { output: 'Tool "submit_plan" is only available in plan mode.', isError: true };
     }
-    if (name === "subagent") return this.subagentTool(run, session, args);
+    if (name === "subagent") return this.subagentTool(run, session, args, call.id);
     if (name === "submit_plan") return this.submitPlanTool(session, args, run);
     if (name === "update_task") return this.updateTaskTool(session, args, run);
     if (!CORE_TOOL_NAMES.includes(name)) return { output: `Unknown tool: ${call.name}`, isError: true };
+    const shell = name === "bash" ? this.shellFor(`session:${session.id}`, session.workspace) : undefined;
+    const outputRelay = name === "bash" ? this.toolOutputEmitter(session.id, run.runId, call.id, call.name) : undefined;
     const permission = this.effectivePermission(run, session, name as keyof ProviderPermissions);
     if (permission === "deny") {
       return { output: `Tool "${call.name}" is denied by the current permission settings.`, isError: true };
@@ -3160,12 +3238,19 @@ export class UncensoredCodeEngine {
       const granted = session.outsideDirectories;
       const alreadyGranted = outside.paths.every((target) => granted.some((directory) => isWithinDirectory(directory, target)));
       if (session.access === "full" || alreadyGranted) {
-        return executeCoreTool(name, args, {
-          workspace: session.workspace,
-          signal: run.abort.signal,
-          allowedOutsidePaths: alreadyGranted ? granted : [...granted, outside.directory],
-          web: this.options.webTransport,
-        });
+        return this.executeToolWithOutput(
+          name,
+          args,
+          {
+            workspace: session.workspace,
+            signal: run.abort.signal,
+            allowedOutsidePaths: alreadyGranted ? granted : [...granted, outside.directory],
+            web: this.options.webTransport,
+            ...(shell ? { shell } : {}),
+            ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
+          },
+          outputRelay,
+        );
       }
       const decision = await this.requestApproval(run, session, call, args, undefined, {
         kind: "outside_workspace",
@@ -3178,7 +3263,19 @@ export class UncensoredCodeEngine {
           isError: true,
         };
       }
-      return executeCoreTool(name, args, { workspace: session.workspace, signal: run.abort.signal, allowedOutsidePaths: [outside.directory], web: this.options.webTransport });
+      return this.executeToolWithOutput(
+        name,
+        args,
+        {
+          workspace: session.workspace,
+          signal: run.abort.signal,
+          allowedOutsidePaths: [outside.directory],
+          web: this.options.webTransport,
+          ...(shell ? { shell } : {}),
+          ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
+        },
+        outputRelay,
+      );
     }
     if (permission === "ask") {
       const decision = await this.requestApproval(run, session, call, args);
@@ -3190,7 +3287,100 @@ export class UncensoredCodeEngine {
       }
       if (decision === "allow_session") this.grantSessionTool(run, session, name);
     }
-    return executeCoreTool(name, args, { workspace: session.workspace, signal: run.abort.signal, web: this.options.webTransport });
+    return this.executeToolWithOutput(
+      name,
+      args,
+      {
+        workspace: session.workspace,
+        signal: run.abort.signal,
+        web: this.options.webTransport,
+        ...(shell ? { shell } : {}),
+        ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
+      },
+      outputRelay,
+    );
+  }
+
+  private async executeToolWithOutput(
+    name: string,
+    args: Record<string, unknown>,
+    context: Parameters<typeof executeCoreTool>[2],
+    relay: ToolOutputRelay | undefined,
+  ): Promise<ToolResult> {
+    try {
+      return await executeCoreTool(name, args, context);
+    } finally {
+      relay?.flush();
+    }
+  }
+
+  private toolCallCanRunInParallel(run: RunContext, session: SessionRecord, call: ToolCall): boolean {
+    if (!PARALLEL_SAFE_TOOLS.has(call.name) || !CORE_TOOL_NAMES.includes(call.name as ToolName)) return false;
+    const permission = this.effectivePermission(run, session, call.name as keyof ProviderPermissions);
+    if (permission !== "allow") return false;
+    const parsed = this.parseToolArguments(call);
+    if (!parsed.args) return false;
+    const outside = inspectOutsideWorkspace(call.name, parsed.args, session.workspace);
+    if (!outside.outside) return true;
+    if (!outside.directory) return false;
+    if (session.access === "full") return true;
+    const granted = session.outsideDirectories;
+    return outside.paths.every((target) => granted.some((directory) => isWithinDirectory(directory, target)));
+  }
+
+  private shellFor(key: string, workspace: string): ShellSession {
+    const existing = this.shells.get(key);
+    if (existing) return existing;
+    const shell = new ShellSession(workspace);
+    this.shells.set(key, shell);
+    return shell;
+  }
+
+  private disposeShell(key: string): void {
+    const shell = this.shells.get(key);
+    if (!shell) return;
+    shell.dispose();
+    this.shells.delete(key);
+  }
+
+  private toolOutputEmitter(sessionId: string, runId: string, toolCallId: string, name: string): ToolOutputRelay {
+    let pending = "";
+    let timer: NodeJS.Timeout | undefined;
+    let lastEmit = 0;
+    const emit = () => {
+      timer = undefined;
+      if (!pending) return;
+      const delta = pending;
+      pending = "";
+      lastEmit = Date.now();
+      this.emit({ type: "tool.delta", sessionId, runId, toolCallId, name, delta });
+    };
+    const onOutput = (chunk: string) => {
+      if (!chunk) return;
+      pending += chunk;
+      if (pending.length > 16384) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        emit();
+        return;
+      }
+      const wait = 80 - (Date.now() - lastEmit);
+      if (wait <= 0) emit();
+      else if (!timer) {
+        timer = setTimeout(emit, wait);
+        timer.unref?.();
+      }
+    };
+    const flush = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      emit();
+    };
+    return { onOutput, flush };
   }
 
   private publishSubagent(session: SessionRecord, record: SubagentRecord, runId?: string): void {
@@ -3216,7 +3406,10 @@ export class UncensoredCodeEngine {
     return control.cancelled || control.abort.signal.aborted || run.cancelled || run.abort.signal.aborted;
   }
 
-  private createSubagentRecord(session: SessionRecord, input: { title: string; task: string; access: SubagentAccess }): SubagentRecord {
+  private createSubagentRecord(
+    session: SessionRecord,
+    input: { title: string; task: string; access: SubagentAccess; toolCallId?: string },
+  ): SubagentRecord {
     const record: SubagentRecord = {
       id: newId("sub"),
       title: truncateText(input.title.replace(/\s+/g, " ").trim() || this.deriveTitle(input.task) || "Subagent", 80),
@@ -3226,6 +3419,7 @@ export class UncensoredCodeEngine {
       createdAt: nowIso(),
       messages: [],
     };
+    if (input.toolCallId) record.toolCallId = input.toolCallId;
     session.subagents.push(record);
     return record;
   }
@@ -3425,6 +3619,7 @@ export class UncensoredCodeEngine {
                   signal,
                   allowedOutsidePaths: allowedOutside,
                   web: this.options.webTransport,
+                  ...(call.name === "bash" ? { shell: this.shellFor(`subagent:${record.id}`, session.workspace) } : {}),
                 });
                 output = result.output;
                 isError = result.isError;
@@ -3443,7 +3638,12 @@ export class UncensoredCodeEngine {
                 }
               }
               if (permitted) {
-                const result = await executeCoreTool(call.name, parsed.args, { workspace: session.workspace, signal, web: this.options.webTransport });
+                const result = await executeCoreTool(call.name, parsed.args, {
+                  workspace: session.workspace,
+                  signal,
+                  web: this.options.webTransport,
+                  ...(call.name === "bash" ? { shell: this.shellFor(`subagent:${record.id}`, session.workspace) } : {}),
+                });
                 output = result.output;
                 isError = result.isError;
               }
@@ -3497,12 +3697,13 @@ export class UncensoredCodeEngine {
     record.finishedAt = nowIso();
     delete record.activity;
     this.subagentRuns.delete(record.id);
+    this.disposeShell(`subagent:${record.id}`);
     this.save(session);
     this.emit({ type: "subagent.updated", sessionId: session.id, runId: run.runId, subagent: this.toSubagentSummary(record) });
     return record.status === "done" ? "done" : record.status === "cancelled" ? "cancelled" : "failed";
   }
 
-  private async subagentTool(run: RunContext, session: SessionRecord, args: Record<string, unknown>): Promise<ToolRunResult> {
+  private async subagentTool(run: RunContext, session: SessionRecord, args: Record<string, unknown>, toolCallId?: string): Promise<ToolRunResult> {
     const parsed = startSubagentSchema.safeParse(args);
     if (!parsed.success) {
       return { output: `subagent failed: ${parsed.error.issues[0]?.message ?? "invalid arguments"}`, isError: true };
@@ -3512,7 +3713,12 @@ export class UncensoredCodeEngine {
     const requestedAccess: SubagentAccess =
       parsed.data.access === "workspace" ? "workspace" : parsed.data.access === "verify" ? "verify" : "research";
     const access: SubagentAccess = run.mode === "plan" ? "research" : requestedAccess;
-    const record = this.createSubagentRecord(session, { title: parsed.data.title ?? "", task, access });
+    const record = this.createSubagentRecord(session, {
+      title: parsed.data.title ?? "",
+      task,
+      access,
+      ...(toolCallId ? { toolCallId } : {}),
+    });
     this.publishSubagent(session, record, run.runId);
     const control = this.createSubagentControl(run, record);
     this.subagentRuns.set(record.id, control);
@@ -3813,14 +4019,18 @@ export class UncensoredCodeEngine {
       return { output: `update_task failed: task "${taskId}" does not exist. Available tasks: ${session.plan.tasks.map((item) => item.id).join(", ")}.`, isError: true };
     }
     task.status = status as TaskStatus;
-    if (typeof args.notes === "string") task.notes = args.notes.trim();
+    const notes = typeof args.notes === "string" ? args.notes.trim() : undefined;
+    if (notes !== undefined) task.notes = notes;
     const now = nowIso();
     session.plan.updatedAt = now;
     session.updatedAt = now;
     this.save(session);
     this.emit({ type: "plan.updated", sessionId: session.id, runId: run.runId, plan: deepClone(session.plan) });
     this.emitSessionUpdated(session, run.runId);
-    return { output: `Task ${taskId} marked as ${status}.`, isError: false };
+    return {
+      output: `Task ${taskId} "${task.title}" -> ${status}.${notes ? `\nNotes: ${notes}` : ""}`,
+      isError: false,
+    };
   }
 
   private async performCompaction(
@@ -4245,6 +4455,7 @@ export class UncensoredCodeEngine {
     const signal = run.abort.signal;
     const publish = () => this.publishSwarm(session, run);
     const finish = (status: SwarmWorkerStatus, extra?: { summary?: string; error?: string }) => {
+      this.disposeShell(`swarm:${worker.id}`);
       worker.status = status;
       worker.finishedAt = nowIso();
       if (extra?.summary !== undefined) worker.summary = extra.summary;
@@ -4394,7 +4605,12 @@ export class UncensoredCodeEngine {
               output = `Tool "${call.name}" is denied by the current permission settings.`;
               isError = true;
             } else {
-              const result = await executeCoreTool(call.name, parsed.args, { workspace: worktree, signal, web: this.options.webTransport });
+              const result = await executeCoreTool(call.name, parsed.args, {
+                workspace: worktree,
+                signal,
+                web: this.options.webTransport,
+                ...(call.name === "bash" ? { shell: this.shellFor(`swarm:${worker.id}`, worktree) } : {}),
+              });
               output = result.output;
               isError = result.isError;
             }

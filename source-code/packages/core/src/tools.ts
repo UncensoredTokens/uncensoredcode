@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { killProcessTree } from "./shell";
+import type { ShellSession } from "./shell";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import path from "node:path";
@@ -94,7 +96,7 @@ const grepTool: ChatTool = {
 const bashTool: ChatTool = {
   name: "bash",
   description:
-    "Run a shell command in the workspace root (cmd /c on Windows, bash -lc elsewhere). Returns the exit code plus captured stdout and stderr. Use timeoutMs (default 120000, max 600000) for slow commands. Commands must be non-interactive. To probe a directory you do not know, find it first (list its parent or use glob), then list it with `ls -l` (Windows cmd: `dir`) instead of guessing filenames.",
+    "Run a shell command in the workspace root. On Windows commands run in Windows PowerShell 5.1: use PowerShell syntax, single-quoted strings are literal, variables are $env:NAME, cmd.exe built-ins are unavailable, and chain commands with `;` instead of `&&`. Elsewhere commands run in bash. Returns the exit code plus captured stdout and stderr. Use timeoutMs (default 120000, max 600000) for slow commands. Commands must be non-interactive. To probe a directory you do not know, find it first (list its parent or use glob), then list it with `Get-ChildItem` on Windows or `ls -l` elsewhere instead of guessing filenames.",
   parameters: {
     type: "object",
     properties: {
@@ -181,13 +183,14 @@ const submitPlanTool: ChatTool = {
 
 const updateTaskTool: ChatTool = {
   name: "update_task",
-  description: "Update the status (and optional notes) of a task in the session's current plan. Only available in build mode when a plan exists.",
+  description:
+    "Update the status and notes of a task in the session's current plan. Only available in build mode when a plan exists. Mark the task in_progress when starting it and done only after verification, with notes describing what changed and what was verified.",
   parameters: {
     type: "object",
     properties: {
       taskId: { type: "string", description: "Id of the task to update." },
       status: { type: "string", enum: ["pending", "in_progress", "done", "blocked", "cancelled"], description: "New task status." },
-      notes: { type: "string", description: "Optional progress notes." },
+      notes: { type: "string", description: "Progress or completion notes: what changed, what was verified, or why the task is blocked." },
     },
     required: ["taskId", "status"],
   },
@@ -640,17 +643,45 @@ interface BashToolResult {
   isError: boolean;
 }
 
-async function runBash(args: Record<string, unknown>, workspace: string, signal?: AbortSignal): Promise<BashToolResult> {
-  const command = requireString(args.command, "command");
-  if (!command.trim()) throw new ToolError("command must be a non-empty string.");
-  let timeoutMs = DEFAULT_BASH_TIMEOUT_MS;
-  if (args.timeoutMs !== undefined && args.timeoutMs !== null) {
-    if (typeof args.timeoutMs !== "number" || !Number.isFinite(args.timeoutMs)) throw new ToolError("timeoutMs must be a number.");
-    timeoutMs = Math.min(MAX_BASH_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+interface BashRunOutcome {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  timedOut: boolean;
+  aborted: boolean;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
+}
+
+function formatBashOutcome(outcome: BashRunOutcome, timeoutMs: number): BashToolResult {
+  const parts: string[] = [];
+  if (outcome.timedOut) parts.push(`Command timed out after ${timeoutMs} ms and was terminated.`);
+  if (outcome.aborted) parts.push("Command was cancelled.");
+  parts.push(`exit code: ${outcome.exitCode}`);
+  const limit = (text: string, alreadyTruncated?: boolean) => {
+    const trimmed = text.replace(/\s+$/, "");
+    if (Buffer.byteLength(trimmed, "utf8") <= MAX_BASH_OUTPUT_BYTES) return { text: trimmed, truncated: Boolean(alreadyTruncated) };
+    const slice = Buffer.from(trimmed, "utf8").subarray(0, MAX_BASH_OUTPUT_BYTES).toString("utf8").replace(/\uFFFD+$/, "");
+    return { text: slice, truncated: true };
+  };
+  const stdout = limit(outcome.stdout, outcome.stdoutTruncated);
+  const stderr = limit(outcome.stderr, outcome.stderrTruncated);
+  if (stdout.text || stdout.truncated) {
+    parts.push(`stdout:\n${stdout.text}${stdout.truncated ? "\n... (stdout truncated)" : ""}`);
   }
-  if (signal?.aborted) return { output: "Command was cancelled before it started.", isError: true };
-  const file = process.platform === "win32" ? "cmd" : "bash";
-  const fileArgs = process.platform === "win32" ? ["/c", command] : ["-lc", command];
+  if (stderr.text || stderr.truncated) {
+    parts.push(`stderr:\n${stderr.text}${stderr.truncated ? "\n... (stderr truncated)" : ""}`);
+  }
+  if (!stdout.text && !stderr.text && !outcome.timedOut && !outcome.aborted) parts.push("(no output)");
+  return { output: parts.join("\n"), isError: outcome.timedOut || outcome.aborted || outcome.exitCode !== 0 };
+}
+
+async function runBashOneShot(command: string, workspace: string, timeoutMs: number, signal?: AbortSignal): Promise<BashRunOutcome> {
+  const file = process.platform === "win32" ? "powershell.exe" : "bash";
+  const fileArgs =
+    process.platform === "win32"
+      ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")]
+      : ["-lc", command];
   let proc;
   try {
     proc = spawn(file, fileArgs, {
@@ -658,6 +689,7 @@ async function runBash(args: Record<string, unknown>, workspace: string, signal?
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env },
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
   } catch (err) {
     throw new ToolError(`Failed to start command: ${err instanceof Error ? err.message : String(err)}`);
@@ -668,11 +700,7 @@ async function runBash(args: Record<string, unknown>, workspace: string, signal?
   const kill = () => {
     if (killed) return;
     killed = true;
-    try {
-      proc.kill();
-    } catch {
-      void 0;
-    }
+    killProcessTree(proc, process.platform !== "win32");
   };
   const onAbort = () => {
     aborted = true;
@@ -711,25 +739,46 @@ async function runBash(args: Record<string, unknown>, workspace: string, signal?
       stderrCapture.cancel();
       await Promise.race([both, new Promise<void>((resolve) => setTimeout(resolve, 200))]);
     }
-    const parts: string[] = [];
-    if (timedOut) parts.push(`Command timed out after ${timeoutMs} ms and was terminated.`);
-    if (aborted) parts.push("Command was cancelled.");
-    parts.push(`exit code: ${exitCode}`);
-    const stdoutText = stdoutCapture.result.text.replace(/\s+$/, "");
-    const stderrText = stderrCapture.result.text.replace(/\s+$/, "");
-    if (stdoutText || stdoutCapture.result.truncated) {
-      parts.push(`stdout:\n${stdoutText}${stdoutCapture.result.truncated ? "\n... (stdout truncated)" : ""}`);
-    }
-    if (stderrText || stderrCapture.result.truncated) {
-      parts.push(`stderr:\n${stderrText}${stderrCapture.result.truncated ? "\n... (stderr truncated)" : ""}`);
-    }
-    if (!stdoutText && !stderrText && !timedOut && !aborted) parts.push("(no output)");
-    const isError = timedOut || aborted || exitCode !== 0;
-    return { output: parts.join("\n"), isError };
+    return {
+      stdout: stdoutCapture.result.text,
+      stderr: stderrCapture.result.text,
+      exitCode,
+      timedOut,
+      aborted,
+      stdoutTruncated: stdoutCapture.result.truncated,
+      stderrTruncated: stderrCapture.result.truncated,
+    };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
   }
+}
+
+async function runBash(
+  args: Record<string, unknown>,
+  workspace: string,
+  signal?: AbortSignal,
+  shell?: ShellSession,
+  onOutput?: (chunk: string) => void,
+): Promise<BashToolResult> {
+  const command = requireString(args.command, "command");
+  if (!command.trim()) throw new ToolError("command must be a non-empty string.");
+  let timeoutMs = DEFAULT_BASH_TIMEOUT_MS;
+  if (args.timeoutMs !== undefined && args.timeoutMs !== null) {
+    if (typeof args.timeoutMs !== "number" || !Number.isFinite(args.timeoutMs)) throw new ToolError("timeoutMs must be a number.");
+    timeoutMs = Math.min(MAX_BASH_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+  }
+  if (signal?.aborted) return { output: "Command was cancelled before it started.", isError: true };
+  if (shell) {
+    let outcome: BashRunOutcome;
+    try {
+      outcome = await shell.run(command, { timeoutMs, signal, onOutput });
+    } catch (err) {
+      return { output: `Failed to start command: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+    }
+    return formatBashOutcome(outcome, timeoutMs);
+  }
+  return formatBashOutcome(await runBashOneShot(command, workspace, timeoutMs, signal), timeoutMs);
 }
 
 const DEFAULT_WEB_SEARCH_LIMIT = 5;
@@ -792,10 +841,10 @@ async function toolWebFetch(args: Record<string, unknown>, web: WebTransport, si
 export interface ToolContext {
   workspace: string;
   signal?: AbortSignal;
-  /** Absolute paths outside the workspace the user approved for this single call. */
   allowedOutsidePaths?: string[];
-  /** Override for internet search/fetch (tests or custom transports). */
   web?: WebTransport;
+  shell?: ShellSession;
+  onOutput?: (chunk: string) => void;
 }
 
 export interface ToolResult {
@@ -825,7 +874,7 @@ export async function executeCoreTool(name: string, args: Record<string, unknown
       case "grep":
         return { output: await toolGrep(args, context.workspace, allowedOutside, context.signal), isError: false };
       case "bash":
-        return await runBash(args, context.workspace, context.signal);
+        return await runBash(args, context.workspace, context.signal, context.shell, context.onOutput);
       case "web_search":
         return { output: await toolWebSearch(args, context.web ?? getDefaultWebTransport(), context.signal), isError: false };
       case "web_fetch":

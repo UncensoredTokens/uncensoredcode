@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Check,
@@ -42,9 +42,9 @@ export function toolIcon(name: string): LucideIcon {
 const MAX_COLLAPSED_ROWS = 16;
 const MAX_BLOCK_CHARS = 5000;
 
-function limitText(text: string, max = MAX_BLOCK_CHARS): { text: string; clipped: boolean } {
+function limitText(text: string, max = MAX_BLOCK_CHARS, tail = false): { text: string; clipped: boolean } {
   if (text.length <= max) return { text, clipped: false };
-  return { text: text.slice(0, max), clipped: true };
+  return { text: tail ? text.slice(-max) : text.slice(0, max), clipped: true };
 }
 
 export interface ToolCardProps {
@@ -98,6 +98,7 @@ function DiffRows({
 export function ToolCard({ name, rawArgs, rawResult, isError, status, summaryOverride, defaultExpanded = false, live }: ToolCardProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [showAll, setShowAll] = useState(false);
+  const outputRef = useRef<HTMLPreElement>(null);
   const view = useMemo(() => extractToolView(name, rawArgs, rawResult), [name, rawArgs, rawResult]);
   const Icon = toolIcon(view.name);
 
@@ -116,9 +117,16 @@ export function ToolCard({ name, rawArgs, rawResult, isError, status, summaryOve
   const state: "running" | "done" | "error" | "cancelled" =
     status === "running" ? "running" : status === "cancelled" ? "cancelled" : status === "error" || isError ? "error" : "done";
   const showDiff = Boolean(diffLines && rows.length > 0);
+  const streamingOutput = state === "running" || Boolean(live);
   const outputText = (view.resultText || "").trim() || view.prettyResult;
   const argsBlock = limitText(view.prettyArgs);
-  const resultBlock = outputText ? limitText(outputText) : null;
+  const resultBlock = outputText ? limitText(outputText, MAX_BLOCK_CHARS, streamingOutput) : null;
+
+  useEffect(() => {
+    const element = outputRef.current;
+    if (!element || !streamingOutput) return;
+    element.scrollTop = element.scrollHeight;
+  }, [streamingOutput, outputText, expanded]);
 
   return (
     <div className={cx("tool-card", `is-${state}`, expanded && "is-open", live && "is-live")}>
@@ -170,11 +178,17 @@ export function ToolCard({ name, rawArgs, rawResult, isError, status, summaryOve
             {argsBlock.clipped && <div className="tool-clipped">Arguments truncated for display</div>}
           </div>
           <div className="tool-detail-block">
-            <div className="tool-detail-label">{state === "error" ? "Error output" : state === "cancelled" ? "Cancellation" : "Output"}</div>
+            <div className="tool-detail-label">
+              {state === "error" ? "Error output" : state === "cancelled" ? "Cancellation" : state === "running" ? "Live output" : "Output"}
+            </div>
             {resultBlock ? (
               <>
-                <pre className={cx("tool-pre", state === "error" && "is-error")}>{resultBlock.text}</pre>
-                {resultBlock.clipped && <div className="tool-clipped">Output truncated for display</div>}
+                <pre ref={outputRef} className={cx("tool-pre", state === "error" && "is-error")}>
+                  {resultBlock.text}
+                </pre>
+                {resultBlock.clipped && (
+                  <div className="tool-clipped">{streamingOutput ? "Showing latest output" : "Output truncated for display"}</div>
+                )}
               </>
             ) : state === "running" ? (
               <div className="tool-waiting">

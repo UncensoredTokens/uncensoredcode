@@ -802,7 +802,7 @@ describe("TUI smoke tests", () => {
     expect(session.access).toBe("ask");
   });
 
-  test("a finished subagent card hides from the conversation after the next request", async () => {
+  test("a finished subagent is not pinned in the terminal strip and stays in agent history", async () => {
     const handlers: FakeDaemonHandlers = {
       onMessage: async (ctx) => {
         ctx.emit({ type: "message.completed", message: ctx.assistantMessage("reply-new", "Fresh reply.\n") });
@@ -831,18 +831,12 @@ describe("TUI smoke tests", () => {
         return session.id;
       },
     });
-    const initial = await tui.waitForText("Probe subagent");
-    expect(initial).toContain("1 total");
+    await tui.waitForText("old answer");
+    expect(tui.frame()).not.toContain("Probe subagent");
     await tui.type("a brand new request");
     tui.enter();
     await tui.waitForText("Fresh reply.");
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && tui.frame().includes("Probe subagent")) {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
     expect(tui.frame()).not.toContain("Probe subagent");
-    // The agent history is still kept for /agents.
     expect([...tui.daemon.sessions.values()][0].subagents).toHaveLength(1);
   });
 

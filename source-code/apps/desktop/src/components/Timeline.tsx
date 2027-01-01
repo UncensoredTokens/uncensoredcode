@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, WheelEvent as ReactWheelEvent } from "react";
-import { ArrowDown, ChevronDown, ChevronUp, CircleAlert, Square } from "lucide-react";
-import { visibleSubagentsForTurn } from "@uncensoredcode/protocol";
-import type { ApprovalDecision, ApprovalRequest, Message, Plan, ProviderSummary, Session } from "@uncensoredcode/protocol";
+import { ArrowDown, ChevronDown, ChevronUp, CircleAlert } from "lucide-react";
+import { groupSubagentsByMessage } from "@uncensoredcode/protocol";
+import type { ApprovalDecision, ApprovalRequest, Message, Mode, Plan, ProviderSummary, Session } from "@uncensoredcode/protocol";
 import type { ApprovalState, LiveRun } from "../hooks/useUncensoredCode";
 import { useMotionSetting } from "../hooks/useMotion";
 import { Mascot } from "./Mascot";
@@ -16,7 +16,7 @@ import { AssistantMessage, OrphanToolMessage, UserMessage } from "./MessageItem"
 import { PlanCard } from "./PlanCard";
 import { RunningSprite } from "./RunningSprite";
 import type { AgentTone } from "./RunningSprite";
-import { SubagentCards } from "./SubagentCards";
+import { SubagentGroup } from "./SubagentCards";
 import { SwarmBanner } from "./SwarmParts";
 import { ToolCard } from "./ToolCard";
 import { Spinner, cx } from "./ui";
@@ -29,6 +29,7 @@ export interface TimelineProps {
   selectedId: string | null;
   approvals: ApprovalRequest[];
   approvalStates: Record<string, ApprovalState>;
+  mode: Mode;
   providers: ProviderSummary[];
   workspace?: string;
   modelLabel?: string;
@@ -55,15 +56,20 @@ interface StoppedTurnRange {
   id: string;
   start: number;
   end: number;
-  tools: number;
-  edits: number;
+  model?: string;
+}
+
+function stoppedModelName(model: string | undefined, fallback: string | undefined): string {
+  const raw = (model ?? "").trim() || (fallback ?? "").trim() || "UncensoredCode";
+  const tail = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  return tail.replace(/:free$/i, "").replace(/[_-]+/g, " ").trim() || raw;
 }
 
 function stoppedTurnsFor(messages: Message[]): StoppedTurnRange[] {
   const turns = new Map<string, StoppedTurnRange>();
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role !== "assistant" || message.interrupted !== "cancelled") continue;
+    if (message.interrupted !== "cancelled" || (message.role !== "assistant" && message.role !== "tool")) continue;
     let start = 0;
     for (let cursor = index - 1; cursor >= 0; cursor--) {
       if (messages[cursor].role === "user") {
@@ -80,15 +86,12 @@ function stoppedTurnsFor(messages: Message[]): StoppedTurnRange[] {
     }
     const key = `${start}:${end}`;
     if (turns.has(key)) continue;
-    let tools = 0;
-    let edits = 0;
+    let model: string | undefined;
     for (let cursor = start; cursor <= end; cursor++) {
-      for (const call of messages[cursor].toolCalls ?? []) {
-        tools += 1;
-        if (call.name === "edit" || call.name === "write") edits += 1;
-      }
+      const entry = messages[cursor];
+      if (entry.role === "assistant" && entry.model) model = entry.model;
     }
-    turns.set(key, { id: message.id, start, end, tools, edits });
+    turns.set(key, { id: message.id, start, end, ...(model ? { model } : {}) });
   }
   return [...turns.values()];
 }
@@ -97,25 +100,27 @@ function StoppedRunBar({
   turn,
   collapsed,
   onToggle,
+  fallbackName,
 }: {
   turn: StoppedTurnRange;
   collapsed: boolean;
   onToggle: (collapsed: boolean) => void;
+  fallbackName?: string;
 }) {
   return (
     <div className="stopped-run-bar" role="status">
-      <span className="stopped-run-mark">
-        <Square size={10} fill="currentColor" aria-hidden="true" />
-        Run stopped
-      </span>
-      <span className="stopped-run-meta">
-        {turn.tools} {turn.tools === 1 ? "tool" : "tools"} · {turn.edits} {turn.edits === 1 ? "edit" : "edits"}
-        {collapsed ? " · details hidden" : " · all tools and edits shown"}
-      </span>
-      <button type="button" className="stopped-run-toggle" onClick={() => onToggle(!collapsed)}>
+      <span className="stopped-run-rule" aria-hidden="true" />
+      <span className="stopped-run-mark">{stoppedModelName(turn.model, fallbackName)} is Stopped</span>
+      <button
+        type="button"
+        className="stopped-run-toggle"
+        onClick={() => onToggle(!collapsed)}
+        aria-label={collapsed ? "Show stopped work" : "Hide stopped work"}
+      >
         {collapsed ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
-        {collapsed ? "Show everything" : "Hide details"}
+        {collapsed ? "Show work" : "Hide work"}
       </button>
+      <span className="stopped-run-rule" aria-hidden="true" />
     </div>
   );
 }
@@ -128,6 +133,7 @@ export function Timeline({
   selectedId,
   approvals,
   approvalStates,
+  mode,
   providers,
   workspace,
   modelLabel,
@@ -176,7 +182,6 @@ export function Timeline({
       return next;
     });
   };
-  // Anchor the current plan card at the point it was created.
   const planAnchorIndex = useMemo(() => {
     if (!plan) return -1;
     const created = Date.parse(plan.createdAt);
@@ -188,6 +193,34 @@ export function Timeline({
     }
     return anchor;
   }, [plan?.createdAt, messages]);
+
+  const currentBuildPlanDeferred = Boolean(plan) && mode === "build" && (Boolean(live) || optimistic.length > 0);
+  const planCardIndices = useMemo(() => {
+    const indices = new Set<number>();
+    if (!plan) return indices;
+    if (planAnchorIndex >= 0) indices.add(planAnchorIndex);
+    const turns: Array<[number, number]> = [];
+    let start = 0;
+    for (let index = 0; index < messages.length; index++) {
+      if (messages[index].role === "user" && index > start) {
+        turns.push([start, index - 1]);
+        start = index;
+      }
+    }
+    if (messages.length > 0) turns.push([start, messages.length - 1]);
+    for (let turnIndex = 0; turnIndex < turns.length; turnIndex++) {
+      const [turnStart, turnEnd] = turns[turnIndex];
+      for (let index = turnStart; index <= turnEnd; index++) {
+        const entry = messages[index];
+        if (entry.role === "assistant" && entry.toolCalls?.some((call) => call.name === "update_task")) {
+          if (!(currentBuildPlanDeferred && turnIndex === turns.length - 1)) indices.add(turnEnd);
+          break;
+        }
+      }
+    }
+    if (mode === "build" && turns.length > 0 && !currentBuildPlanDeferred) indices.add(turns[turns.length - 1][1]);
+    return indices;
+  }, [currentBuildPlanDeferred, mode, plan?.id, planAnchorIndex, messages]);
 
   const { toolResults, referencedToolIds } = useMemo(() => {
     const results = new Map<string, Message>();
@@ -214,8 +247,8 @@ export function Timeline({
   const pendingApprovals = approvalsForSession.filter((item) => !approvalStates[item.id]?.resolved);
   const hasLiveContent = Boolean(live && (live.content || live.reasoning || liveTools.length > 0 || live.compacting || pendingApprovals.length > 0 || live.tools.length > 0));
   const showLiveBlock = Boolean(live && (hasLiveContent || live.messageId || live.mode === "swarm" || live.runId));
-  const visibleSubagents = useMemo(() => visibleSubagentsForTurn(session?.subagents ?? [], messages), [session?.subagents, messages]);
-  const hasConversation = messages.length > 0 || showLiveBlock || Boolean(plan) || Boolean(session?.swarm) || visibleSubagents.length > 0 || approvalsForSession.length > 0;
+  const subagentGroups = useMemo(() => groupSubagentsByMessage(session?.subagents ?? [], messages), [session?.subagents, messages]);
+  const hasConversation = messages.length > 0 || showLiveBlock || Boolean(plan) || Boolean(session?.swarm) || subagentGroups.size > 0 || approvalsForSession.length > 0;
 
   const liveMascotState: MascotState = live?.compacting
     ? "compacting"
@@ -267,7 +300,7 @@ export function Timeline({
     messages[messages.length - 1]?.content.length ?? 0,
     live?.content.length ?? 0,
     live?.reasoning.length ?? 0,
-    liveTools.map((tool) => `${tool.id}:${tool.status}:${tool.result?.length ?? 0}`).join(","),
+    liveToolItems.map((tool) => `${tool.id}:${tool.status}:${tool.result?.length ?? 0}:${tool.outputChars ?? tool.output?.length ?? 0}`).join(","),
     approvalsForSession.length,
     approvalsForSession.map((item) => `${item.id}:${approvalStates[item.id]?.resolved ? "r" : "p"}`).join(","),
     plan?.updatedAt ?? "",
@@ -381,7 +414,15 @@ export function Timeline({
               );
             } else if (message.role === "tool") {
               if (!(message.toolCallId && referencedToolIds.has(message.toolCallId))) {
-                node = <OrphanToolMessage message={message} toolsExpanded={toolsExpanded} />;
+                const stoppedTurn = stoppedByIndex.map.get(index);
+                node = (
+                  <OrphanToolMessage
+                    message={message}
+                    toolsExpanded={toolsExpanded}
+                    revealAll={stoppedTurn ? !collapsedStops.has(stoppedTurn.id) : false}
+                    stoppedCollapsed={stoppedTurn ? collapsedStops.has(stoppedTurn.id) : false}
+                  />
+                );
               }
             } else {
               const empty =
@@ -400,27 +441,33 @@ export function Timeline({
                     showReasoning={showReasoning}
                     toolsExpanded={toolsExpanded}
                     revealAll={stoppedTurn ? !collapsedStops.has(stoppedTurn.id) : false}
+                    stoppedCollapsed={stoppedTurn ? collapsedStops.has(stoppedTurn.id) : false}
                   />
                 );
               }
             }
             const stoppedEnd = stoppedByIndex.ends.get(index);
+            const messageSubagents = subagentGroups.get(message.id);
             return (
               <Fragment key={message.id}>
                 {node}
-                {index === planAnchorIndex ? planCardNode : null}
+                {messageSubagents ? (
+                  <SubagentGroup subagents={messageSubagents} tone={tone} onOpenAgents={onOpenAgents} onCancel={onCancelSubagent} />
+                ) : null}
+                {planCardIndices.has(index) ? planCardNode : null}
                 {stoppedEnd ? (
                   <StoppedRunBar
                     turn={stoppedEnd}
                     collapsed={collapsedStops.has(stoppedEnd.id)}
                     onToggle={(collapsed) => setStopCollapsed(stoppedEnd.id, collapsed)}
+                    fallbackName={modelLabel}
                   />
                 ) : null}
               </Fragment>
             );
           })}
 
-          {planCardNode && planAnchorIndex < 0 ? planCardNode : null}
+          {planCardNode && planAnchorIndex < 0 && planCardIndices.size === 0 && !currentBuildPlanDeferred ? planCardNode : null}
 
           {showLiveBlock && live && (
             <article className="msg msg-assistant msg-live" aria-label="UncensoredCode is working">
@@ -443,16 +490,17 @@ export function Timeline({
                   <div className="live-tools" aria-label="Live tool activity">
                     {liveToolItems.map((tool) => {
                       const fileTool = tool.name === "edit" || tool.name === "write";
+                      const liveCommand = tool.status === "running" && tool.name === "bash";
                       return (
                         <div key={tool.id} className={cx("live-tool", fileTool && "is-file")}>
                           <ToolCard
                             name={tool.name}
                             rawArgs={tool.arguments}
-                            rawResult={tool.result}
+                            rawResult={tool.result ?? tool.output}
                             isError={tool.isError}
                             status={tool.status}
                             summaryOverride={tool.summary}
-                            defaultExpanded={fileTool}
+                            defaultExpanded={fileTool || liveCommand}
                             live
                           />
                         </div>
@@ -465,9 +513,9 @@ export function Timeline({
             </article>
           )}
 
-          {session?.swarm && <SwarmBanner swarm={session.swarm} onOpenSwarm={onOpenSwarm} />}
+          {planCardNode && currentBuildPlanDeferred ? planCardNode : null}
 
-          <SubagentCards subagents={visibleSubagents} tone={tone} onOpenAgents={onOpenAgents} onCancel={onCancelSubagent} />
+          {session?.swarm && <SwarmBanner swarm={session.swarm} onOpenSwarm={onOpenSwarm} />}
 
           {session && session.status === "error" && session.lastError && !live && !swarmOwnsError && (
             <div className="run-error" role="alert">

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const UNCENSOREDCODE_VERSION = "1.0.6";
+export const UNCENSOREDCODE_VERSION = "1.0.7";
 export const DEFAULT_DAEMON_PORT = 4096;
 export const DEFAULT_UNCENSOREDTOKENS_BASE_URL = "https://uncensoredtokens.com/api/v1";
 export const UNCENSOREDTOKENS_CATALOG_URL = "https://uncensoredtokens.com/api/v1/catalog/models";
@@ -152,34 +152,42 @@ export function isSubagentActive(agent: Pick<SubagentSummary, "status">): boolea
   return agent.status === "running" || agent.status === "queued" || agent.status === "waiting";
 }
 
-function subagentRecency(agent: SubagentSummary): number {
-  let latest = Number.NEGATIVE_INFINITY;
-  for (const stamp of [agent.createdAt, agent.startedAt, agent.finishedAt]) {
-    const parsed = Date.parse(stamp ?? "");
-    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
-  }
-  return latest;
-}
-
-/**
- * Subagent cards belong to the current turn: active agents always show, and
- * finished agents show only until the next user message arrives. `/agents`
- * keeps the full history.
- */
-export function visibleSubagentsForTurn(subagents: SubagentSummary[], messages: Array<Pick<Message, "role" | "createdAt">>): SubagentSummary[] {
-  if (subagents.length === 0) return [];
-  let latestUser = Number.NEGATIVE_INFINITY;
+export function groupSubagentsByMessage(
+  subagents: SubagentSummary[],
+  messages: Array<Pick<Message, "id" | "role" | "createdAt" | "toolCalls">>,
+): Map<string, SubagentSummary[]> {
+  const groups = new Map<string, SubagentSummary[]>();
+  if (subagents.length === 0 || messages.length === 0) return groups;
+  const callOwner = new Map<string, string>();
   for (const message of messages) {
-    if (message.role !== "user") continue;
-    const parsed = Date.parse(message.createdAt);
-    if (Number.isFinite(parsed) && parsed > latestUser) latestUser = parsed;
+    for (const call of message.toolCalls ?? []) {
+      if (call.name === "subagent") callOwner.set(call.id, message.id);
+    }
   }
-  return subagents.filter((agent) => {
-    if (isSubagentActive(agent)) return true;
-    if (!Number.isFinite(latestUser)) return true;
-    const recency = subagentRecency(agent);
-    return !Number.isFinite(recency) || recency >= latestUser;
-  });
+  const timelineMessages = messages.filter((message) => message.role === "user" || message.role === "assistant");
+  for (const agent of subagents) {
+    let ownerId = agent.toolCallId ? callOwner.get(agent.toolCallId) : undefined;
+    if (!ownerId) {
+      const stamp = Date.parse(agent.createdAt);
+      let bestId: string | undefined;
+      let bestStamp = Number.NEGATIVE_INFINITY;
+      if (Number.isFinite(stamp)) {
+        for (const message of timelineMessages) {
+          const messageStamp = Date.parse(message.createdAt);
+          if (Number.isFinite(messageStamp) && messageStamp <= stamp && messageStamp > bestStamp) {
+            bestStamp = messageStamp;
+            bestId = message.id;
+          }
+        }
+      }
+      ownerId = bestId ?? timelineMessages[0]?.id;
+    }
+    if (!ownerId) continue;
+    const list = groups.get(ownerId);
+    if (list) list.push(agent);
+    else groups.set(ownerId, [agent]);
+  }
+  return groups;
 }
 
 export type ToolName =
@@ -567,6 +575,7 @@ export interface SubagentSummary {
   task: string;
   access: SubagentAccess;
   status: SubagentStatus;
+  toolCallId?: string;
   activity?: string;
   summary?: string;
   error?: string;
@@ -737,6 +746,7 @@ export interface UncensoredCodeEventMap {
   "reasoning.delta": { messageId: string; delta: string };
   "message.completed": { message: Message };
   "tool.started": { toolCallId: string; name: string; arguments: string; summary?: string };
+  "tool.delta": { toolCallId: string; name: string; delta: string };
   "tool.completed": { toolCallId: string; name: string; result: string; isError: boolean; interrupted?: MessageInterruption };
   "approval.requested": { approval: ApprovalRequest };
   "approval.resolved": { approvalId: string; decision: ApprovalDecision };

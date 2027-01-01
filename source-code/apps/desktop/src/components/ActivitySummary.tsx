@@ -223,7 +223,7 @@ export function ActivitySummary({
                     isError={tool.isError}
                     status={tool.status}
                     summaryOverride={tool.summary}
-                    defaultExpanded={revealAll && (tool.name === "edit" || tool.name === "write")}
+                    defaultExpanded={revealAll}
                     live={live && tool.status === "running"}
                   />
                 </div>

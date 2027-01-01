@@ -12,7 +12,11 @@ export const OWASP_GATES = [
 ];
 
 export function environmentLines(workspace: string): string[] {
-  return [`Workspace: ${workspace}`, `Platform: ${process.platform} (${process.arch})`];
+  return [
+    `Workspace: ${workspace}`,
+    `Platform: ${process.platform} (${process.arch})`,
+    process.platform === "win32" ? "Shell: Windows PowerShell (bash tool; not cmd.exe)" : "Shell: bash (bash tool)",
+  ];
 }
 
 export function webSafetyRule(): string {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MODEL_BRANDS, PROVIDER_PRESETS, commandsForClient, resolveModelBrand, visibleSubagentsForTurn, type Message, type ModelBrandId, type ProviderPreset, type Session, type SubagentSummary, type UncensoredCodeEvent, type SwarmWorker } from "@uncensoredcode/protocol";
+import { MODEL_BRANDS, PROVIDER_PRESETS, commandsForClient, groupSubagentsByMessage, resolveModelBrand, type Message, type ModelBrandId, type ProviderPreset, type Session, type SubagentSummary, type UncensoredCodeEvent, type SwarmWorker } from "@uncensoredcode/protocol";
 import { flagBool, flagNumber, flagString, parseArgs } from "../src/args.ts";
 import {
   formatContextWindow,
@@ -935,7 +935,7 @@ describe("model brand tags", () => {
   });
 });
 
-describe("subagent cards for the current turn", () => {
+describe("subagent grouping in history", () => {
   function agent(overrides: Partial<SubagentSummary>): SubagentSummary {
     return {
       id: "sub-1",
@@ -948,22 +948,40 @@ describe("subagent cards for the current turn", () => {
     };
   }
 
-  test("finished agents hide once a newer user message arrives; active agents always show", () => {
-    const finished = agent({ id: "done-1", finishedAt: "2026-01-01T00:00:20.000Z" });
-    const failed = agent({ id: "failed-1", status: "failed", finishedAt: "2026-01-01T00:00:20.000Z" });
-    const running = agent({ id: "running-1", status: "running", createdAt: "2025-12-31T23:59:00.000Z" });
-    const oldUser = { role: "user" as const, createdAt: "2026-01-01T00:00:00.000Z" };
-    const newUser = { role: "user" as const, createdAt: "2026-01-01T00:01:00.000Z" };
-    const laterAssistant = { role: "assistant" as const, createdAt: "2026-01-01T00:02:00.000Z" };
+  const messages = [
+    { id: "u1", role: "user" as const, createdAt: "2026-01-01T00:00:00.000Z" },
+    {
+      id: "a1",
+      role: "assistant" as const,
+      createdAt: "2026-01-01T00:00:05.000Z",
+      toolCalls: [{ id: "call-1", name: "subagent", arguments: "{}" }],
+    },
+    { id: "u2", role: "user" as const, createdAt: "2026-01-01T00:01:00.000Z" },
+  ];
 
-    expect(visibleSubagentsForTurn([finished, failed, running], [oldUser, laterAssistant]).map((item) => item.id)).toEqual(["done-1", "failed-1", "running-1"]);
-    expect(visibleSubagentsForTurn([finished, failed, running], [oldUser, newUser, laterAssistant]).map((item) => item.id)).toEqual(["running-1"]);
-    expect(visibleSubagentsForTurn([finished], []).map((item) => item.id)).toEqual(["done-1"]);
+  test("agents attach to the assistant message that spawned them", () => {
+    const linked = agent({ id: "linked", toolCallId: "call-1", createdAt: "2026-01-01T00:00:30.000Z" });
+    const groups = groupSubagentsByMessage([linked], messages);
+    expect(groups.get("a1")?.map((item) => item.id)).toEqual(["linked"]);
+    expect(groups.has("u2")).toBe(false);
   });
 
-  test("a finished agent retried after the latest user message stays visible via its recent timestamps", () => {
-    const retried = agent({ createdAt: "2025-12-31T23:00:00.000Z", startedAt: "2026-01-01T00:03:00.000Z", finishedAt: "2026-01-01T00:04:00.000Z" });
-    const messages = [{ role: "user" as const, createdAt: "2026-01-01T00:01:00.000Z" }];
-    expect(visibleSubagentsForTurn([retried], messages)).toHaveLength(1);
+  test("legacy agents without a tool call id attach to the latest earlier message", () => {
+    const earlier = agent({ id: "earlier", createdAt: "2026-01-01T00:00:10.000Z" });
+    const later = agent({ id: "later", createdAt: "2026-01-01T00:01:30.000Z" });
+    const groups = groupSubagentsByMessage([earlier, later], messages);
+    expect(groups.get("a1")?.map((item) => item.id)).toEqual(["earlier"]);
+    expect(groups.get("u2")?.map((item) => item.id)).toEqual(["later"]);
+  });
+
+  test("agents created before every message attach to the earliest message, not the latest", () => {
+    const early = agent({ id: "early", createdAt: "2025-12-31T23:59:00.000Z" });
+    const groups = groupSubagentsByMessage([early], messages);
+    expect(groups.get("u1")?.map((item) => item.id)).toEqual(["early"]);
+    expect(groups.has("u2")).toBe(false);
+  });
+
+  test("agents without messages have no group", () => {
+    expect(groupSubagentsByMessage([agent({})], []).size).toBe(0);
   });
 });

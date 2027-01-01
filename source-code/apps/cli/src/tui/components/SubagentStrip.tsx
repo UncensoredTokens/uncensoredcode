@@ -30,9 +30,7 @@ export interface SubagentStripProps {
 
 export function SubagentStrip({ subagents, width, tick }: SubagentStripProps) {
   if (subagents.length === 0) return null;
-  const active = subagents.filter((item) => item.status === "running" || item.status === "queued" || item.status === "waiting");
-  const recent = subagents.filter((item) => item.status !== "running" && item.status !== "queued" && item.status !== "waiting").slice(-2);
-  const visible = [...active, ...recent].slice(-3);
+  const visible = subagents.slice(-3);
   const hidden = subagents.length - visible.length;
   return (
     <box style={{ marginX: 1, paddingLeft: 1, border: ["left"], borderColor: theme.border, flexDirection: "column", flexShrink: 0 }}>
@@ -40,7 +38,7 @@ export function SubagentStrip({ subagents, width, tick }: SubagentStripProps) {
         <span fg={theme.text} attributes={TextAttributes.BOLD}>
           subagents
         </span>
-        {`  ${active.length} active · ${subagents.length} total${hidden > 0 ? ` · ${hidden} more in /agents` : ""}`}
+        {`  ${subagents.length} active${hidden > 0 ? ` · ${hidden} more in /agents` : ""}`}
       </text>
       {visible.map((agent) => {
         const detail = stripMarkdownPreview(agent.activity ?? agent.summary ?? agent.error ?? agent.task);

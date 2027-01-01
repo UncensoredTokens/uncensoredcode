@@ -4,8 +4,8 @@ import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } fro
 import { errorMessage, type UncensoredCodeClient } from "@uncensoredcode/client";
 import {
   PROVIDER_PRESETS,
+  isSubagentActive,
   isThinkingLevel,
-  visibleSubagentsForTurn,
   type ApprovalDecision,
   type ApprovalRequest,
   type ModelInfo,
@@ -607,7 +607,10 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       const ignoredRunId = ignoredRunIdRef.current;
       if (ignoredRunId) {
         if (event.runId === ignoredRunId) {
-          if (event.type === "run.completed") ignoredRunIdRef.current = undefined;
+          if (event.type === "run.completed") {
+            ignoredRunIdRef.current = undefined;
+            refreshSession(sid, 120);
+          }
           return;
         }
         if (event.type === "run.started" && event.runId) ignoredRunIdRef.current = undefined;
@@ -1944,14 +1947,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   });
   const slashTokenActive = draft.trimStart().startsWith("/") && !/\s/.test(draft.trimStart());
   const displayHint = slashTokenActive ? (running ? ({ kind: "running", canCancel: true } as const) : ({ kind: "idle" } as const)) : hint;
-  const visibleSubagents = useMemo(
-    () =>
-      visibleSubagentsForTurn(
-        session?.subagents ?? [],
-        timeline.filter((item) => item.kind === "user").map((item) => ({ role: "user" as const, createdAt: item.createdAt })),
-      ),
-    [session?.subagents, timeline],
-  );
+  const visibleSubagents = useMemo(() => (session?.subagents ?? []).filter(isSubagentActive), [session?.subagents]);
 
   return (
     <box key={themeMode} style={{ flexDirection: "column", width: "100%", height: "100%", backgroundColor: theme.bg }}>

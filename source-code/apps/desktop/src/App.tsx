@@ -1112,6 +1112,7 @@ export default function App() {
                 selectedId={selectedId}
                 approvals={state.approvals}
                 approvalStates={state.approvalStates}
+                mode={mode}
                 providers={state.providers}
                 workspace={workspace}
                 modelLabel={modelLabel}

@@ -275,7 +275,7 @@ describe("grep tool", () => {
 });
 
 describe("bash tool", () => {
-  const longCommand = process.platform === "win32" ? "ping -n 8 127.0.0.1 > nul" : "sleep 8";
+  const longCommand = process.platform === "win32" ? "Start-Sleep -Seconds 8" : "sleep 8";
 
   test("runs commands in the workspace and reports output and exit codes", async () => {
     const echo = await executeCoreTool("bash", { command: "echo hello-uncensoredcode" }, { workspace });
@@ -283,13 +283,17 @@ describe("bash tool", () => {
     expect(echo.output).toContain("exit code: 0");
     expect(echo.output).toContain("hello-uncensoredcode");
     expect(echo.output).toContain("stdout:");
-    const listing = await executeCoreTool("bash", { command: process.platform === "win32" ? "dir /b" : "ls" }, { workspace });
+    const listing = await executeCoreTool("bash", { command: process.platform === "win32" ? "Get-ChildItem -Name" : "ls" }, { workspace });
     expect(listing.isError).toBe(false);
     expect(listing.output).toContain("alpha.txt");
     const failing = await executeCoreTool("bash", { command: "exit 3" }, { workspace });
     expect(failing.isError).toBe(true);
     expect(failing.output).toContain("exit code: 3");
-    const stderr = await executeCoreTool("bash", { command: "echo oops 1>&2" }, { workspace });
+    const stderr = await executeCoreTool(
+      "bash",
+      { command: process.platform === "win32" ? "[Console]::Error.WriteLine('oops')" : "echo oops 1>&2" },
+      { workspace },
+    );
     expect(stderr.isError).toBe(false);
     expect(stderr.output).toContain("stderr:");
     expect(stderr.output).toContain("oops");

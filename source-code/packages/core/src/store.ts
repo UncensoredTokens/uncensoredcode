@@ -363,13 +363,14 @@ function normalizeSubagentRecord(raw: unknown): SubagentRecord | undefined {
     id: raw.id,
     title: typeof raw.title === "string" && raw.title.trim() ? raw.title : "Subagent",
     task: raw.task,
-    access: raw.access === "workspace" ? "workspace" : "research",
+    access: raw.access === "workspace" ? "workspace" : raw.access === "verify" ? "verify" : "research",
     status: finalStatus,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso(),
     messages: Array.isArray(raw.messages)
       ? raw.messages.map(normalizeSubagentMessage).filter((item): item is SubagentMessage => item !== undefined)
       : [],
   };
+  if (typeof raw.toolCallId === "string" && raw.toolCallId) record.toolCallId = raw.toolCallId;
   const interrupted = raw.status === "running" || raw.status === "queued" || raw.status === "waiting";
   if (interrupted) record.error = "Interrupted when the daemon stopped.";
   else if (typeof raw.error === "string" && raw.error) record.error = raw.error;
