@@ -7,9 +7,9 @@ import { ModalFrame, modalCardWidth, type Viewport } from "./ModalFrame.tsx";
 
 const KEY_LINES = [
   "/ opens all commands · enter send · shift+enter newline · tab complete · pgup/pgdn scroll",
-  "esc cancel run · ctrl+c quit · ctrl+t expand tool details · /reasoning hide reasoning",
-  "approvals: A allow once · S allow for this session · D deny · F full access (empty composer)",
-  "/permissions: open the Access popup · /permissions ask|full switches this session directly",
+  "esc cancel run · ctrl+c quit · ctrl+t expand tool details · /reasoning expand or collapse thinking",
+  "thinking: collapsed by default · click a thinking header to read its full reasoning",
+  "approvals: A allow once · S allow for this session · D deny (empty composer)",
   "right-click your message: edit message or retract it and everything after it",
   "/skills n: paste SKILL.md or starter name · tab scope · ctrl+s save",
   "queue: follow-ups wait in the bottom dock and stay marked sent · /queue manages history",

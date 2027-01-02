@@ -19,14 +19,13 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Volume2,
   Wrench,
 } from "lucide-react";
 import type {
   HealthResponse,
   ModelInfo,
   ModelListResult,
-  PermissionLevel,
-  ProviderPermissions,
   ProviderPreset,
   ProviderPresetInfo,
   ProviderSummary,
@@ -45,7 +44,7 @@ import { ProviderMonogram } from "./ProviderIcon";
 import { Badge, ConfirmDialog, IconButton, Modal, Segmented, Spinner, Toggle, cx } from "./ui";
 import type { SegmentedOption } from "./ui";
 
-export type SettingsTab = "providers" | "models" | "general" | "permissions" | "appearance";
+export type SettingsTab = "providers" | "models" | "general" | "appearance";
 
 export interface SettingsProps {
   open: boolean;
@@ -69,23 +68,6 @@ export interface SettingsProps {
   onAddProvider: (preset?: ProviderPreset) => void;
   onToast: (kind: ToastKind, title: string, message?: string) => void;
 }
-
-const PERMISSION_ROWS: Array<{ key: keyof ProviderPermissions; label: string; description: string }> = [
-  { key: "read", label: "Read files", description: "Inspect file contents inside the workspace" },
-  { key: "glob", label: "Find files", description: "List files by name pattern" },
-  { key: "grep", label: "Search content", description: "Search file contents with patterns" },
-  { key: "web_search", label: "Search the web", description: "Search the public internet (queries go to DuckDuckGo, with Bing fallback)" },
-  { key: "web_fetch", label: "Read web pages", description: "Open public http(s) pages and read their text" },
-  { key: "write", label: "Write files", description: "Create new files" },
-  { key: "edit", label: "Edit files", description: "Modify existing files" },
-  { key: "bash", label: "Run commands", description: "Execute shell commands in the workspace" },
-];
-
-const PERMISSION_OPTIONS: SegmentedOption<PermissionLevel>[] = [
-  { value: "allow", label: "Allow" },
-  { value: "ask", label: "Ask" },
-  { value: "deny", label: "Deny" },
-];
 
 const THEME_OPTIONS: SegmentedOption<ThemeMode>[] = [
   { value: "light", label: "Light" },
@@ -215,14 +197,10 @@ export function Settings({
       .filter((group) => group.models.length > 0);
   }, [providers, modelInfo, modelQuery]);
 
-  const patchPermission = (key: keyof ProviderPermissions, level: PermissionLevel) => {
-    setDraft((prev) => ({ ...prev, permissions: { ...prev.permissions, [key]: level } }));
-  };
-
   const saveGeneral = async () => {
     setSaving(true);
     const patch: ConfigPatch = {
-      permissions: draft.permissions,
+      completionSound: draft.completionSound !== false,
       compaction: draft.compaction,
       swarmConcurrency: draft.swarmConcurrency,
     };
@@ -317,13 +295,12 @@ export function Settings({
     { id: "providers", label: "Providers", icon: Plug, count: providers.length },
     { id: "models", label: "Models", icon: Boxes, count: totalModels },
     { id: "general", label: "General", icon: SlidersHorizontal, dot: dirty },
-    { id: "permissions", label: "Permissions", icon: ShieldCheck },
     { id: "appearance", label: "Appearance", icon: Palette },
   ];
 
   return (
     <>
-      <Modal open={open} onClose={closeAll} title="Settings" subtitle="Providers, models, defaults, permissions and appearance." size="xl" className="settings-modal">
+      <Modal open={open} onClose={closeAll} title="Settings" subtitle="Providers, models, defaults, sound and appearance." size="xl" className="settings-modal">
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="Settings sections">
             <div className="settings-nav-group">
@@ -653,6 +630,24 @@ export function Settings({
                 </section>
 
                 <section className="settings-section">
+                  <h3 className="settings-h3">Completion sound</h3>
+                  <p className="settings-desc">Play a soft bass thump when a user-facing run finishes successfully. Cancelled, failed and subagent runs stay silent.</p>
+                  <div className="setting-row">
+                    <div className="setting-row-text">
+                      <div className="setting-label">
+                        <Volume2 size={15} aria-hidden="true" /> Play a sound when a run finishes
+                      </div>
+                      <div className="setting-help">Shared with the CLI. Use <code>/sound on</code> or <code>/sound off</code> from either app.</div>
+                    </div>
+                    <Toggle
+                      checked={draft.completionSound !== false}
+                      onChange={(next) => setDraft((prev) => ({ ...prev, completionSound: next }))}
+                      label="Completion sound"
+                    />
+                  </div>
+                </section>
+
+                <section className="settings-section">
                   <h3 className="settings-h3">Compaction</h3>
                   <p className="settings-desc">When the context window fills up, UncensoredCode summarizes older turns into decisions, files, tests and open tasks.</p>
                   <div className="setting-row">
@@ -723,43 +718,6 @@ export function Settings({
                   </div>
                 </section>
 
-                {savebar}
-              </div>
-            )}
-
-            {tab === "permissions" && (
-              <div className="settings-pane">
-                <section className="settings-section">
-                  <h3 className="settings-h3">Tool permissions</h3>
-                  <p className="settings-desc">
-                    What UncensoredCode may do on its own. <strong>Allow</strong> runs without asking, <strong>Ask</strong> pauses the run and shows an approval card with the exact tool
-                    arguments, and <strong>Deny</strong> blocks the tool entirely.
-                  </p>
-                  <div className="permission-list">
-                    {PERMISSION_ROWS.map((row) => (
-                      <div key={row.key} className="permission-row">
-                        <div className="permission-text">
-                          <div className="setting-label">{row.label}</div>
-                          <div className="setting-help">{row.description}</div>
-                        </div>
-                        <Segmented
-                          value={draft.permissions[row.key]}
-                          options={PERMISSION_OPTIONS}
-                          onChange={(level) => patchPermission(row.key, level)}
-                          ariaLabel={`${row.label} permission`}
-                          size="sm"
-                          className={`perm-${draft.permissions[row.key]}`}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                  <div className="permission-note">
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    <span>
-                      These are global defaults. For a single session, use <code>/permissions</code> or the Access chip beside the composer to switch between Ask and Full Access, review session grants and allowed outside folders, or revoke them. Full Access bypasses tool and outside-folder prompts but never an explicit Deny. Approval prompts can also be answered with <code>/allow</code>, <code>/allow-session</code> (whole session), and <code>/deny</code>.
-                    </span>
-                  </div>
-                </section>
                 {savebar}
               </div>
             )}

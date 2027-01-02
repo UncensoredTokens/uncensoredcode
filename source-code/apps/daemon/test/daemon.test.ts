@@ -807,6 +807,8 @@ describe("approvals", () => {
     expect(config.status).toBe(200);
     const created = await daemon.request("POST", "/v1/sessions", { workspace: daemon.workspace, title: "Approval flow" });
     const session = created.json;
+    const ask = await daemon.request("PATCH", `/v1/sessions/${session.id}`, { access: "ask" });
+    expect(ask.status).toBe(200);
     const sse = await openSse(daemon);
     let allowed = false;
     try {

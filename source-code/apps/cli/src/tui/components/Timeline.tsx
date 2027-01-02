@@ -2,9 +2,16 @@ import { Fragment, memo, useMemo, type ReactNode, type RefObject } from "react";
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core";
 import type { Usage } from "@uncensoredcode/protocol";
 import {
+  compactToolResultHint,
+  displayModelName,
+  displayToolLabel,
   firstLine,
+  formatClockTime,
+  formatElapsedMs,
+  formatRunStatsLine,
   formatTokens,
   summarizeToolArgs,
+  toolGlyph,
   truncate,
 } from "../../format.ts";
 import { useTicker } from "../hooks.ts";
@@ -17,7 +24,7 @@ import {
   workerSymbol,
 } from "../mascot.ts";
 import type { TimelineItem } from "../state.ts";
-import { reducedMotion, theme } from "../theme.ts";
+import { modeAccentColor, reducedMotion, theme } from "../theme.ts";
 
 function messageUsage(usage: Usage): string {
   const parts = [`${formatTokens(usage.inputTokens)} in`, `${formatTokens(usage.outputTokens)} out`];
@@ -47,8 +54,8 @@ function InlineSegments({ segments }: { segments: InlineSegment[] }) {
             );
           case "code":
             return (
-              <span key={index} fg={theme.text} bg={theme.bgElevated}>
-                {` ${segment.text} `}
+              <span key={index} fg={theme.codeInline ?? theme.leaf}>
+                {segment.text}
               </span>
             );
           case "strike":
@@ -83,7 +90,7 @@ function MarkdownBlockView({ block, width }: { block: MarkdownBlock; width: numb
       );
     case "heading":
       return (
-        <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="word">
+        <text fg={theme.heading ?? theme.goldBright} attributes={TextAttributes.BOLD} wrapMode="word">
           <InlineSegments segments={parseInline(block.text)} />
         </text>
       );
@@ -105,7 +112,7 @@ function MarkdownBlockView({ block, width }: { block: MarkdownBlock; width: numb
     case "numbered":
       return (
         <box style={{ flexDirection: "row", paddingLeft: block.indent * 2 }}>
-          <text fg={block.kind === "numbered" ? theme.textDim : theme.textFaint}>{block.marker} </text>
+          <text fg={block.kind === "numbered" ? theme.amber : theme.textFaint}>{block.marker} </text>
           <box style={{ flexGrow: 1, flexShrink: 1 }}>
             <text fg={theme.text} wrapMode="word">
               <InlineSegments segments={parseInline(block.text)} />
@@ -146,65 +153,101 @@ function MarkdownBlockView({ block, width }: { block: MarkdownBlock; width: numb
   }
 }
 
-function ReasoningView({ reasoning, streaming, maxChars }: { reasoning: string; streaming: boolean; maxChars: number }) {
-  const lines = reasoning.replace(/\r\n?/g, "\n").split("\n");
-  const maxLines = streaming ? 12 : 9;
-  let shown = lines;
-  let hidden = 0;
-  if (lines.length > maxLines) {
-    if (streaming) {
-      shown = lines.slice(lines.length - maxLines);
-      hidden = lines.length - maxLines;
-    } else {
-      shown = lines.slice(0, maxLines);
-      hidden = lines.length - maxLines;
-    }
-  }
+function ThinkingView({
+  text,
+  model,
+  active,
+  expanded,
+  width,
+  durationMs,
+  onToggle,
+}: {
+  text: string;
+  model: string;
+  active: boolean;
+  expanded: boolean;
+  width: number;
+  durationMs?: number;
+  onToggle: () => void;
+}) {
+  const tick = useTicker(active, 120);
+  const still = reducedMotion();
+  const dots = active && !still ? ".".repeat((Math.floor(tick / 2) % 3) + 1) : "";
+  const glyph = active ? spinnerFrame(tick, still) : "+";
+  const elapsed = !active && durationMs !== undefined ? formatElapsedMs(durationMs) : "";
+  const label = active ? `Thinking${dots}` : elapsed ? `Thought: ${elapsed}` : `Thought · ${model}`;
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
   return (
-    <box
-      style={{
-        flexDirection: "column",
-        marginLeft: 1,
-        paddingLeft: 1,
-        border: ["left"],
-        borderColor: theme.borderSubtle,
-      }}
-    >
-      <text fg={theme.textFaint} attributes={TextAttributes.ITALIC}>
-        {streaming ? "thinking…" : "reasoning"}
-      </text>
-      {hidden > 0 && streaming ? (
-        <text fg={theme.textFaint}>… {hidden} earlier lines</text>
-      ) : null}
-      {shown.map((line, index) => (
-        <text key={index} fg={theme.reasoning} attributes={TextAttributes.ITALIC} wrapMode="word">
-          {truncate(line, maxChars) || " "}
+    <box style={{ flexDirection: "column", marginTop: 1 }}>
+      <box
+        onMouseDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onToggle();
+        }}
+      >
+        <text wrapMode="none">
+          <span fg={active ? theme.amber : theme.amber}>{glyph} </span>
+          <span fg={active ? theme.amber : theme.textDim}>
+            {truncate(label, Math.max(20, width - 12))}
+          </span>
+          {!active && !expanded ? <span fg={theme.textFaint}> · expand</span> : null}
         </text>
-      ))}
-      {hidden > 0 && !streaming ? (
-        <text fg={theme.textFaint}>… {hidden} more lines (/reasoning hides this)</text>
+      </box>
+      {expanded ? (
+        <box
+          style={{
+            flexDirection: "column",
+            marginLeft: 1,
+            paddingLeft: 1,
+            border: ["left"],
+            borderColor: theme.borderSubtle,
+          }}
+        >
+          {text.trim() ? (
+            lines.map((line, index) => (
+              <text key={index} fg={theme.reasoning} attributes={TextAttributes.ITALIC} wrapMode="word">
+                {line || " "}
+              </text>
+            ))
+          ) : (
+            <text fg={theme.textFaint} attributes={TextAttributes.ITALIC}>
+              waiting for the first thought…
+            </text>
+          )}
+        </box>
       ) : null}
     </box>
   );
 }
 
+
+
 function UserView({
   item,
+  mode,
   width,
   onMenu,
 }: {
   item: Extract<TimelineItem, { kind: "user" }>;
+  mode: "build" | "plan" | "swarm";
   width: number;
   onMenu?: (item: Extract<TimelineItem, { kind: "user" }>) => void;
 }) {
   const text = item.text.trim();
+  const stamp = formatClockTime(item.createdAt);
+  const accent = modeAccentColor(mode);
   return (
     <box
       style={{
         flexDirection: "column",
         marginTop: 1,
-        paddingX: 1,
-        backgroundColor: theme.bgUser,
+        paddingX: 2,
+        paddingY: 0,
+        backgroundColor: theme.bgUserCard ?? theme.bgPanel,
+        border: ["left"],
+        borderColor: accent,
       }}
       onMouseDown={
         item.optimistic || !onMenu
@@ -217,19 +260,14 @@ function UserView({
             }
       }
     >
-      <text>
-        <span fg={theme.userText ?? "#ffffff"} attributes={TextAttributes.BOLD}>
-          ❯ you
-        </span>
-        {item.optimistic ? <span fg={theme.userText ?? "#ffffff"}> · sending…</span> : null}
+      <text fg={theme.userText ?? theme.text} wrapMode="word">
+        {truncate(text, Math.max(40, width * 8))}
       </text>
-      <box style={{ flexDirection: "row" }}>
-        <box style={{ flexGrow: 1, flexShrink: 1 }}>
-          <text fg={theme.userText ?? "#ffffff"} wrapMode="word">
-            {truncate(text, Math.max(40, width * 8))}
-          </text>
-        </box>
-      </box>
+      {item.optimistic || stamp ? (
+        <text fg={theme.textFaint} wrapMode="none">
+          {item.optimistic ? "sending…" : stamp}
+        </text>
+      ) : null}
     </box>
   );
 }
@@ -245,39 +283,45 @@ function timelineItemVisible(item: TimelineItem): boolean {
 
 function AssistantView({
   item,
-  showReasoning,
+  mode,
+  modelName,
+  showFooter,
+  thinkingExpanded,
+  onToggleThinking,
   width,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
-  showReasoning: boolean;
+  mode: "build" | "plan" | "swarm";
+  modelName: string;
+  showFooter: boolean;
+  thinkingExpanded: boolean;
+  onToggleThinking: () => void;
   width: number;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(item.text), [item.text]);
   const hasText = item.text.trim().length > 0;
   const hasReasoning = item.reasoning.trim().length > 0;
+  const thinkingActive = item.streaming && !hasText;
+  const model = displayModelName(item.model, modelName);
+  const modeLabel = mode === "plan" ? "Plan" : mode === "swarm" ? "Swarm" : "Build";
+  const accent = modeAccentColor(mode);
   const interruptedLabel = item.interrupted === "cancelled" ? "stopped" : item.interrupted === "error" ? "incomplete" : undefined;
-  // Tool-only steps carry no prose; showing their bare header just clutters the window.
+  const durationLabel = item.runStats ? formatElapsedMs(item.runStats.durationMs) : "";
   if (!timelineItemVisible(item)) return null;
   return (
-    <box style={{ flexDirection: "column", marginTop: 1 }}>
-      <text>
-        <span fg={theme.textDim} attributes={TextAttributes.BOLD}>
-          ◆ uncensoredcode
-        </span>
-        {item.model ? <span fg={theme.textFaint}> · {item.model}</span> : null}
-        {item.streaming ? <span fg={theme.textDim}> · writing…</span> : null}
-        {interruptedLabel ? <span fg={theme.amber}> · {interruptedLabel}</span> : null}
-      </text>
-      {hasReasoning && showReasoning ? (
-        <ReasoningView reasoning={item.reasoning} streaming={item.streaming && !hasText} maxChars={Math.max(40, width - 8)} />
-      ) : null}
-      {!hasReasoning && showReasoning && item.streaming && !hasText ? (
-        <text fg={theme.textFaint} attributes={TextAttributes.ITALIC}>
-          thinking…
-        </text>
+    <box style={{ flexDirection: "column", marginTop: 1, paddingX: 1 }}>
+      {thinkingActive || hasReasoning ? (
+        <ThinkingView
+          text={item.reasoning}
+          model={model}
+          active={thinkingActive}
+          expanded={thinkingExpanded}
+          width={width}
+          onToggle={onToggleThinking}
+        />
       ) : null}
       {hasText ? (
-        <box style={{ flexDirection: "column" }}>
+        <box style={{ flexDirection: "column", marginTop: hasReasoning ? 0 : 0 }}>
           {blocks.map((block, index) => (
             <MarkdownBlockView key={index} block={block} width={width} />
           ))}
@@ -287,7 +331,27 @@ function AssistantView({
           {item.interrupted === "cancelled" ? "Stopped before a response was written." : "The stream ended before a response was written."}
         </text>
       ) : null}
-      {!item.streaming && item.usage ? <text fg={theme.textFaint}>{messageUsage(item.usage)}</text> : null}
+      {!item.streaming && (showFooter || interruptedLabel) ? (
+        <box style={{ marginTop: hasText ? 1 : 0 }}>
+          <text wrapMode="none">
+            <span fg={accent}>{"▣ "}</span>
+            <span fg={theme.text} attributes={TextAttributes.BOLD}>
+              {modeLabel}
+            </span>
+            <span fg={theme.textFaint}>{" · "}</span>
+            <span fg={theme.textDim}>{model}</span>
+            {durationLabel ? <span fg={theme.textFaint}>{` · ${durationLabel}`}</span> : null}
+            {interruptedLabel ? <span fg={theme.amber}>{` · ${interruptedLabel}`}</span> : null}
+            {item.runStats ? (
+              <span fg={theme.textFaint}>{` · ${formatRunStatsLine(item.runStats)}`}</span>
+            ) : item.usage ? (
+              <span fg={theme.textFaint}>{` · ${messageUsage(item.usage)}`}</span>
+            ) : null}
+          </text>
+        </box>
+      ) : item.streaming && !thinkingActive ? (
+        <text fg={theme.textFaint}>{"· writing…"}</text>
+      ) : null}
     </box>
   );
 }
@@ -305,20 +369,40 @@ function prettyArgs(raw: string): string[] {
 function ToolView({
   item,
   expanded,
+  grouped,
   width,
 }: {
   item: Extract<TimelineItem, { kind: "tool" }>;
   expanded: boolean;
+  grouped: boolean;
   width: number;
 }) {
   const tick = useTicker(item.status === "running", 110);
   const still = reducedMotion();
-  const glyph = item.status === "running" ? spinnerFrame(tick, still) : item.status === "done" ? "✓" : item.status === "cancelled" ? "■" : "✗";
+  const label = displayToolLabel(item.name);
+  const glyph =
+    item.status === "running"
+      ? spinnerFrame(tick, still)
+      : item.status === "cancelled"
+        ? "■"
+        : item.status === "error"
+          ? "✗"
+          : toolGlyph(item.name);
   const glyphColor =
-    item.status === "running" ? theme.gold : item.status === "done" ? theme.leaf : item.status === "cancelled" ? theme.amber : theme.red;
+    item.status === "running"
+      ? theme.goldBright
+      : item.status === "error"
+        ? theme.red
+        : item.status === "cancelled"
+          ? theme.amber
+          : theme.textFaint;
   const borderColor =
     item.status === "error" ? theme.red : item.status === "running" ? theme.gold : item.status === "cancelled" ? theme.amber : theme.borderSubtle;
-  const summary = item.summary?.trim() || summarizeToolArgs(item.name, item.args);
+  const rawSummary = item.summary?.trim() || summarizeToolArgs(item.name, item.args);
+  const summary = rawSummary.toLowerCase().startsWith(`${label.toLowerCase()} `)
+    ? rawSummary.slice(label.length + 1).trim()
+    : rawSummary;
+  const resultHint = compactToolResultHint(item.name, item.result, item.status);
   const previewWidth = Math.max(24, width - 10);
   const argLines = prettyArgs(item.args);
   const resultLines = (item.result ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -331,33 +415,30 @@ function ToolView({
     <box
       style={{
         flexDirection: "column",
-        marginTop: expanded ? 1 : 0,
+        marginTop: expanded ? 1 : grouped ? 0 : 1,
         backgroundColor: expanded ? theme.bgPanel : theme.bg,
         border: expanded || item.status === "error" || item.status === "cancelled" ? ["left"] : undefined,
         borderColor,
         paddingX: 1,
       }}
     >
-      <text>
-        <span fg={glyphColor} attributes={TextAttributes.BOLD}>
-          {glyph}{" "}
-        </span>
-        <span fg={theme.text} attributes={TextAttributes.BOLD}>
-          {item.name}
-        </span>
-        {summary ? <span fg={theme.textDim}> {truncate(summary, Math.max(16, width - 26))}</span> : null}
+      <text wrapMode="none">
+        <span fg={glyphColor}>{glyph} </span>
+        <span fg={item.status === "running" ? theme.text : theme.textDim}>{label}</span>
+        {summary ? (
+          <span fg={theme.textFaint}>
+            {" "}
+            {truncate(summary, Math.max(16, width - label.length - (resultHint ? resultHint.length + 12 : 10)))}
+          </span>
+        ) : null}
         {item.status === "running" ? <span fg={theme.textFaint}> · running</span> : null}
+        {item.status === "done" && resultHint ? <span fg={theme.textFaint}>{` (${resultHint})`}</span> : null}
         {item.status === "error" ? <span fg={theme.red}> · failed</span> : null}
         {item.status === "cancelled" ? <span fg={theme.amber}> · stopped</span> : null}
       </text>
       {!expanded && item.status === "error" && item.result ? (
         <text fg={theme.rose} wrapMode="word">
           {truncate(firstLine(item.result, 240), previewWidth * 2)}
-        </text>
-      ) : null}
-      {!expanded && (item.status === "done" || item.status === "cancelled") && item.result ? (
-        <text fg={theme.textFaint} wrapMode="word">
-          {truncate(firstLine(item.result, 160), previewWidth)}
         </text>
       ) : null}
       {expanded ? (
@@ -519,6 +600,69 @@ function CompactionView({ item, width }: { item: Extract<TimelineItem, { kind: "
   );
 }
 
+function TaskDoneView({ item, width }: { item: Extract<TimelineItem, { kind: "task_done" }>; width: number }) {
+  const label = item.totalTasks > 0 && item.taskIndex >= 0 ? `Task ${item.taskIndex + 1}/${item.totalTasks}` : "Task done";
+  const note = item.notes ? truncate(firstLine(item.notes, 180), Math.max(40, width * 2)) : "";
+  return (
+    <box style={{ flexDirection: "column", paddingLeft: 1 }}>
+      <text wrapMode="word">
+        <span fg={theme.leaf}>✓ </span>
+        <span fg={theme.textDim}>{label} </span>
+        <span fg={theme.text}>{truncate(item.title, Math.max(24, width - 24))}</span>
+      </text>
+      {note ? (
+        <text fg={theme.textFaint} wrapMode="word">
+          {"  "}
+          {note}
+        </text>
+      ) : null}
+    </box>
+  );
+}
+
+function PlanCompleteView({ item, width }: { item: Extract<TimelineItem, { kind: "plan_complete" }>; width: number }) {
+  const plan = item.plan;
+  const total = plan.tasks.length;
+  const shown = plan.tasks.slice(0, 6);
+  const hidden = total - shown.length;
+  return (
+    <box
+      style={{
+        flexDirection: "column",
+        marginTop: 1,
+        backgroundColor: theme.bgPanel,
+        border: ["left"],
+        borderColor: theme.leaf,
+        paddingX: 1,
+      }}
+    >
+      <text wrapMode="word">
+        <span fg={theme.leaf} attributes={TextAttributes.BOLD}>
+          ✓ plan complete
+        </span>
+        <span fg={theme.textFaint}> · </span>
+        <span fg={theme.textDim}>
+          {total}/{total} tasks
+        </span>
+      </text>
+      <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="word">
+        {truncate(plan.goal, Math.max(40, width * 4))}
+      </text>
+      {shown.map((task, index) => (
+        <text key={task.id || String(index)} fg={theme.textDim} wrapMode="word">
+          <span fg={theme.leaf}>✓ </span>
+          {String(index + 1).padStart(2, "0")} {truncate(task.title, Math.max(20, width - 14))}
+        </text>
+      ))}
+      {hidden > 0 ? (
+        <text fg={theme.textFaint}>
+          +{hidden} more task{hidden === 1 ? "" : "s"}
+        </text>
+      ) : null}
+    </box>
+  );
+}
+
 function NoticeView({ item, width }: { item: Extract<TimelineItem, { kind: "notice" }>; width: number }) {
   const tone =
     item.level === "error" ? theme.red : item.level === "success" ? theme.leaf : item.level === "warning" ? theme.amber : theme.info;
@@ -537,30 +681,56 @@ function NoticeView({ item, width }: { item: Extract<TimelineItem, { kind: "noti
 
 const TimelineItemView = memo(function TimelineItemView({
   item,
+  mode,
   width,
   toolsExpanded,
-  showReasoning,
+  groupedTool,
+  showAssistantFooter,
+  modelName,
+  thinkingExpandedAll,
+  thinkingOverrides,
+  onToggleThinking,
   onUserMessageMenu,
 }: {
   item: TimelineItem;
+  mode: "build" | "plan" | "swarm";
   width: number;
   toolsExpanded: boolean;
-  showReasoning: boolean;
+  groupedTool: boolean;
+  showAssistantFooter: boolean;
+  modelName: string;
+  thinkingExpandedAll: boolean;
+  thinkingOverrides: Record<string, boolean>;
+  onToggleThinking: (id: string) => void;
   onUserMessageMenu?: (item: Extract<TimelineItem, { kind: "user" }>) => void;
 }) {
   switch (item.kind) {
     case "user":
-      return <UserView item={item} width={width} onMenu={onUserMessageMenu} />;
+      return <UserView item={item} mode={mode} width={width} onMenu={onUserMessageMenu} />;
     case "assistant":
-      return <AssistantView item={item} showReasoning={showReasoning} width={width} />;
+      return (
+        <AssistantView
+          item={item}
+          mode={mode}
+          modelName={modelName}
+          showFooter={showAssistantFooter}
+          thinkingExpanded={thinkingOverrides[item.id] ?? thinkingExpandedAll}
+          onToggleThinking={() => onToggleThinking(item.id)}
+          width={width}
+        />
+      );
     case "tool":
-      return <ToolView item={item} expanded={toolsExpanded} width={width} />;
+      return <ToolView item={item} expanded={toolsExpanded} grouped={groupedTool} width={width} />;
     case "swarm":
       return <SwarmView item={item} width={width} />;
     case "compaction":
       return <CompactionView item={item} width={width} />;
     case "plan":
       return null;
+    case "task_done":
+      return <TaskDoneView item={item} width={width} />;
+    case "plan_complete":
+      return <PlanCompleteView item={item} width={width} />;
     case "notice":
       return <NoticeView item={item} width={width} />;
   }
@@ -611,14 +781,30 @@ function stoppedTurnsFor(items: TimelineItem[]): StoppedTurn[] {
 export interface TimelineProps {
   scrollRef: RefObject<ScrollBoxRenderable | null>;
   items: TimelineItem[];
+  mode?: "build" | "plan" | "swarm";
   width: number;
   toolsExpanded: boolean;
-  showReasoning: boolean;
+  modelName: string;
+  thinkingExpandedAll: boolean;
+  thinkingOverrides: Record<string, boolean>;
+  onToggleThinking: (id: string) => void;
   emptyState?: ReactNode;
   onUserMessageMenu?: (item: Extract<TimelineItem, { kind: "user" }>) => void;
 }
 
-export function Timeline({ scrollRef, items, width, toolsExpanded, showReasoning, emptyState, onUserMessageMenu }: TimelineProps) {
+export function Timeline({
+  scrollRef,
+  items,
+  mode = "build",
+  width,
+  toolsExpanded,
+  modelName,
+  thinkingExpandedAll,
+  thinkingOverrides,
+  onToggleThinking,
+  emptyState,
+  onUserMessageMenu,
+}: TimelineProps) {
   const hasContent = items.some((item) => item.kind !== "notice" && timelineItemVisible(item));
   const stoppedTurns = useMemo(() => stoppedTurnsFor(items), [items]);
   const stoppedByIndex = useMemo(() => {
@@ -630,6 +816,24 @@ export function Timeline({ scrollRef, items, width, toolsExpanded, showReasoning
     }
     return { map, ends };
   }, [stoppedTurns]);
+
+  // Show the turn footer badge only on the final visible assistant item of each turn.
+  const assistantFooterIndices = useMemo(() => {
+    const set = new Set<number>();
+    let lastAssistant = -1;
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      if (item.kind === "user") {
+        if (lastAssistant !== -1) set.add(lastAssistant);
+        lastAssistant = -1;
+      } else if (item.kind === "assistant" && timelineItemVisible(item)) {
+        lastAssistant = index;
+      }
+    }
+    if (lastAssistant !== -1) set.add(lastAssistant);
+    return set;
+  }, [items]);
+
   return (
     <scrollbox
       ref={scrollRef}
@@ -652,13 +856,21 @@ export function Timeline({ scrollRef, items, width, toolsExpanded, showReasoning
         {!hasContent ? emptyState : null}
         {items.map((item, index) => {
           const stopped = stoppedByIndex.ends.get(index);
+          const prev = index > 0 ? items[index - 1] : undefined;
+          const groupedTool = item.kind === "tool" && prev?.kind === "tool";
           return (
             <Fragment key={item.id}>
               <TimelineItemView
                 item={item}
+                mode={mode}
                 width={Math.max(40, width - 2)}
                 toolsExpanded={toolsExpanded || stoppedByIndex.map.has(index)}
-                showReasoning={showReasoning}
+                groupedTool={groupedTool}
+                showAssistantFooter={assistantFooterIndices.has(index)}
+                modelName={modelName}
+                thinkingExpandedAll={thinkingExpandedAll}
+                thinkingOverrides={thinkingOverrides}
+                onToggleThinking={onToggleThinking}
                 onUserMessageMenu={onUserMessageMenu}
               />
               {stopped ? (

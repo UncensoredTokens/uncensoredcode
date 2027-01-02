@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Pencil, Undo2 } from "lucide-react";
-import type { Message } from "@uncensoredcode/protocol";
+import { messageImageDataUrl, type Message, type MessageImage } from "@uncensoredcode/protocol";
 import { ActivitySummary } from "./ActivitySummary";
 import type { ActivityTool } from "./ActivitySummary";
 import { AgentResponse } from "./AgentResponse";
+import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCard } from "./ToolCard";
+import { formatRunStats, runStatsDetail } from "../lib/format";
+import { displayModelName } from "../lib/modelName";
 import { Spinner, cx } from "./ui";
 
 async function copyText(text: string): Promise<boolean> {
@@ -44,6 +47,7 @@ export function UserMessage({
   onRetract: (messageId: string) => Promise<boolean>;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [preview, setPreview] = useState<MessageImage | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
   const [busy, setBusy] = useState(false);
@@ -81,6 +85,15 @@ export function UserMessage({
       window.removeEventListener("resize", onResize);
     };
   }, [menu]);
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreview(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [preview]);
 
   useEffect(() => {
     if (!menu || !editing) return;
@@ -147,8 +160,34 @@ export function UserMessage({
           openMenu(event.clientX, event.clientY);
         }}
       >
-        <div className="user-text">{message.content}</div>
+        {message.images && message.images.length > 0 && (
+          <div className="user-images" aria-label="Attached images">
+            {message.images.map((image) => (
+              <button
+                key={image.id}
+                type="button"
+                className="user-image"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPreview(image);
+                }}
+                aria-label={`View ${image.name}`}
+              >
+                <img src={messageImageDataUrl(image)} alt={image.name} />
+              </button>
+            ))}
+          </div>
+        )}
+        {message.content.trim().length > 0 && <div className="user-text">{message.content}</div>}
       </div>
+
+      {preview &&
+        createPortal(
+          <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={preview.name} onClick={() => setPreview(null)}>
+            <img src={messageImageDataUrl(preview)} alt={preview.name} />
+          </div>,
+          document.body,
+        )}
 
       {menu &&
         createPortal(
@@ -272,7 +311,9 @@ export function AssistantMessage({
   message,
   toolResults,
   sessionRunning,
-  showReasoning,
+  modelLabel,
+  thinkingExpanded,
+  onToggleThinking,
   toolsExpanded,
   revealAll,
   stoppedCollapsed,
@@ -280,7 +321,9 @@ export function AssistantMessage({
   message: Message;
   toolResults: Map<string, Message>;
   sessionRunning?: boolean;
-  showReasoning: boolean;
+  modelLabel?: string;
+  thinkingExpanded: boolean;
+  onToggleThinking: () => void;
   toolsExpanded: boolean;
   revealAll?: boolean;
   stoppedCollapsed?: boolean;
@@ -288,7 +331,8 @@ export function AssistantMessage({
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
   const content = message.content ?? "";
-  const reasoning = message.reasoning?.trim();
+  const reasoning = message.reasoning?.trim() ?? "";
+  const thinkingModel = displayModelName(message.model, modelLabel);
 
   useEffect(() => {
     return () => {
@@ -320,10 +364,17 @@ export function AssistantMessage({
   return (
     <article className="msg msg-assistant">
       <div className="msg-main">
+        {reasoning ? (
+          <ThinkingBlock
+            text={reasoning}
+            model={thinkingModel}
+            active={false}
+            expanded={thinkingExpanded}
+            onToggle={onToggleThinking}
+          />
+        ) : null}
         <ActivitySummary
           tools={tools}
-          reasoning={reasoning}
-          showReasoning={showReasoning}
           defaultExpanded={stoppedCollapsed ? false : (toolsExpanded && tools.length > 0) || Boolean(revealAll)}
           revealAll={stoppedCollapsed ? false : revealAll}
         />
@@ -340,6 +391,11 @@ export function AssistantMessage({
             }
           />
         )}
+        {message.runStats ? (
+          <div className="run-stats" title={runStatsDetail(message.runStats)}>
+            <span>{formatRunStats(message.runStats)}</span>
+          </div>
+        ) : null}
       </div>
     </article>
   );

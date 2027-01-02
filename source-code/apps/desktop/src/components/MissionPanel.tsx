@@ -18,6 +18,7 @@ export interface MissionPanelProps {
   onTab: (tab: MissionTab) => void;
   onClose: () => void;
   plan: Plan | null;
+  completedPlan: Plan | null;
   hasSession: boolean;
   swarm: SwarmState | null;
   contextPercent: number;
@@ -42,6 +43,7 @@ export function MissionPanel({
   onTab,
   onClose,
   plan,
+  completedPlan,
   hasSession,
   swarm,
   contextPercent,
@@ -88,7 +90,11 @@ export function MissionPanel({
         >
           <ClipboardList size={15} aria-hidden="true" />
           <span>Plan</span>
-          {plan && <span className="tab-dot is-blue" aria-hidden="true" />}
+          {plan ? (
+            <span className="tab-dot is-blue" aria-hidden="true" />
+          ) : completedPlan ? (
+            <span className="tab-dot is-green" aria-hidden="true" />
+          ) : null}
         </button>
         <button
           type="button"
@@ -162,7 +168,7 @@ export function MissionPanel({
 
         {tab === "sources" && <SourcesPanel sources={sources} />}
 
-        {tab === "plan" && <PlanPanel plan={plan} hasSession={hasSession} />}
+        {tab === "plan" && <PlanPanel plan={plan} completedPlan={completedPlan} hasSession={hasSession} />}
 
         {tab === "swarm" &&
           (swarm ? (

@@ -1,107 +1,50 @@
 import { TextAttributes } from "@opentui/core";
 import { commandUsage, type ComposerHint } from "../commands.ts";
-import { theme } from "../theme.ts";
+import { useTicker } from "../hooks.ts";
+import { loaderColor, loaderInterval, loaderParts, loaderStill, type LoaderSelection } from "../loader.ts";
+import { reducedMotion, theme } from "../theme.ts";
 
-interface HintPart {
-  key?: string;
-  text: string;
+interface KeyItem {
+  key: string;
+  label: string;
 }
 
-function fitParts(parts: HintPart[], maxWidth: number, separator: string): HintPart[] {
-  const out: HintPart[] = [];
+function fitKeyItems(items: KeyItem[], maxWidth: number): KeyItem[] {
+  const out: KeyItem[] = [];
   let used = 0;
-  for (const part of parts) {
-    const keyLength = part.key ? part.key.length : 0;
-    const separatorLength = out.length > 0 ? separator.length : 0;
-    if (used + separatorLength + keyLength + part.text.length <= maxWidth) {
-      out.push(part);
-      used += separatorLength + keyLength + part.text.length;
-      continue;
-    }
-    if (out.length === 0) {
-      const available = maxWidth - keyLength;
-      if (available >= 4) {
-        out.push({ key: part.key, text: `${part.text.slice(0, available - 1)}…` });
-      } else if (part.key) {
-        out.push({ key: part.key, text: "" });
-      }
+  for (const item of items) {
+    const seg = item.key.length + (item.label ? 1 + item.label.length : 0);
+    const gap = out.length > 0 ? 2 : 0;
+    if (used + gap + seg <= maxWidth) {
+      out.push(item);
+      used += gap + seg;
+    } else {
       break;
     }
-    break;
   }
   return out;
 }
 
-function buildHint(hint: ComposerHint, draftEmpty: boolean, maxWidth: number, cancelling: boolean): { parts: HintPart[]; separator: string } {
-  let separator = " · ";
-  let parts: HintPart[] = [];
-  if (cancelling && hint.kind === "running") {
-    return {
-      parts: fitParts(
-        [
-          { text: "stopping run…" },
-          { key: "esc", text: " force stop" },
-          { key: "ctrl+c", text: " quit" },
-        ],
-        maxWidth,
-        separator,
-      ),
-      separator,
-    };
-  }
-  switch (hint.kind) {
-    case "completion":
-      separator = "   ";
-      parts = hint.items.map((spec) => ({ key: commandUsage(spec), text: ` — ${spec.summary}` }));
-      break;
-    case "approval":
-      parts = hint.outside
-        ? draftEmpty
-          ? [
-              { key: "A", text: " allow folder" },
-              { key: "D", text: " deny" },
-              { text: "outside workspace folder" },
-            ]
-          : [
-              { key: "/allow", text: " folder" },
-              { key: "/deny", text: " deny" },
-              { text: "outside workspace folder" },
-            ]
-        : draftEmpty
-          ? [
-              { key: "A", text: " allow once" },
-              { key: "S", text: " allow for this session" },
-              { key: "D", text: " deny" },
-              { key: "F", text: " full access" },
-              { text: "or /allow · /allow-session · /deny" },
-            ]
-          : [
-              { key: "/allow", text: " once" },
-              { key: "/allow-session", text: " this session" },
-              { key: "/deny", text: " deny" },
-              { key: "/permissions", text: " access popup" },
-            ];
-      break;
-    case "running":
-      parts = [
-        { key: "esc", text: " cancel run" },
-        { key: "type", text: " to compose the next message" },
-        { key: "pgup/pgdn", text: " scroll" },
-        { key: "ctrl+t", text: " tool details" },
-      ];
-      break;
-    default:
-      parts = [
-        { key: "enter", text: " send" },
-        { key: "shift+enter", text: " newline" },
-        { key: "tab", text: " complete /command" },
-        { key: "pgup/pgdn", text: " scroll" },
-        { key: "esc", text: " cancel run" },
-        { key: "ctrl+t", text: " tool details" },
-        { key: "ctrl+c", text: " quit" },
-      ];
-  }
-  return { parts: fitParts(parts, maxWidth, separator), separator };
+function renderKeyItems(items: KeyItem[]) {
+  return items.map((item, index) => (
+    <span key={`${item.key}-${index}`}>
+      {index > 0 ? <span fg={theme.textFaint}>{"  "}</span> : null}
+      <span fg={theme.text} attributes={TextAttributes.BOLD}>
+        {item.key}
+      </span>
+      {item.label ? <span fg={theme.textFaint}>{` ${item.label}`}</span> : null}
+    </span>
+  ));
+}
+
+export interface HintBarProps {
+  hint: ComposerHint;
+  draftEmpty: boolean;
+  width: number;
+  cancelling?: boolean;
+  loader?: LoaderSelection;
+  sidebarOpen?: boolean;
+  canShowSidebar?: boolean;
 }
 
 export function HintBar({
@@ -109,58 +52,144 @@ export function HintBar({
   draftEmpty,
   width,
   cancelling = false,
-}: {
-  hint: ComposerHint;
-  draftEmpty: boolean;
-  width: number;
-  cancelling?: boolean;
-}) {
-  const maxWidth = Math.max(20, width - 2);
-  const { parts, separator } = buildHint(hint, draftEmpty, maxWidth, cancelling);
-  const flat: Array<{ key: string; content: string }> = [];
-  if (parts.length === 0) {
-    flat.push({ key: "empty", content: separator });
+  loader,
+  sidebarOpen = false,
+  canShowSidebar = false,
+}: HintBarProps) {
+  const still = loaderStill(reducedMotion(), process.stdout.isTTY);
+  const tickerInterval = loader ? loaderInterval(loader.persona) : 110;
+  const loaderActive = Boolean(loader) && !still;
+  const tick = useTicker(loaderActive, tickerInterval);
+  const frameTick = still ? 0 : tick;
+  const maxWidth = Math.max(24, width - 2);
+
+  // Slash completion row
+  if (hint.kind === "completion") {
+    const shown = hint.items.slice(0, 4);
+    return (
+      <box style={{ paddingX: 2, backgroundColor: theme.bg, flexShrink: 0 }}>
+        <text wrapMode="none">
+          {shown.map((spec, index) => (
+            <span key={spec.name}>
+              {index > 0 ? <span fg={theme.textFaint}>{"   "}</span> : null}
+              <span fg={theme.text} attributes={TextAttributes.BOLD}>
+                {commandUsage(spec)}
+              </span>
+              <span fg={theme.textFaint}>{` — ${spec.summary}`}</span>
+            </span>
+          ))}
+        </text>
+      </box>
+    );
   }
-  parts.forEach((part, index) => {
-    if (index > 0) {
-      flat.push({ key: `sep-${index}`, content: separator });
-    }
-    if (part.key) flat.push({ key: `k-${index}`, content: part.key });
-    if (part.text) flat.push({ key: `t-${index}`, content: part.text });
-  });
-  const keyIndices = new Set<number>();
-  let cursor = 0;
-  parts.forEach((part, index) => {
-    if (index > 0) cursor += 1;
-    if (part.key) {
-      keyIndices.add(cursor);
-      cursor += 1;
-    }
-    if (part.text) cursor += 1;
-  });
-  return (
-    <box
-      style={{
-        paddingX: 1,
-        backgroundColor: theme.bgPanel,
-        border: ["top"],
-        borderColor: theme.borderSubtle,
-        flexShrink: 0,
-      }}
-    >
-      <text wrapMode="none">
-        {flat.map((entry, index) =>
-          keyIndices.has(index) ? (
-            <span key={entry.key} fg={theme.text} attributes={TextAttributes.BOLD}>
-              {entry.content}
-            </span>
+
+  // Approval prompt row
+  if (hint.kind === "approval") {
+    const keys: KeyItem[] = hint.outside
+      ? draftEmpty
+        ? [
+            { key: "A", label: "allow folder" },
+            { key: "D", label: "deny" },
+          ]
+        : [
+            { key: "/allow", label: "folder" },
+            { key: "/deny", label: "deny" },
+          ]
+      : draftEmpty
+        ? [
+            { key: "A", label: "allow once" },
+            { key: "S", label: "session" },
+            { key: "D", label: "deny" },
+          ]
+        : [
+            { key: "/allow", label: "once" },
+            { key: "/allow-session", label: "session" },
+            { key: "/deny", label: "deny" },
+          ];
+    return (
+      <box style={{ flexDirection: "row", justifyContent: "space-between", paddingX: 2, backgroundColor: theme.bg, flexShrink: 0 }}>
+        <text wrapMode="none">{renderKeyItems(fitKeyItems(keys, maxWidth - 20))}</text>
+        <text fg={theme.amber} wrapMode="none">
+          {hint.outside ? "outside workspace" : "approval needed"}
+        </text>
+      </box>
+    );
+  }
+
+  // Right-hand compact shortcut strip (matching reference #1/#2)
+  const rightCandidates: KeyItem[] = [
+    { key: "ctrl+t", label: "details" },
+    ...(canShowSidebar ? [{ key: "ctrl+b", label: sidebarOpen ? "hide panel" : "overview" }] : []),
+    { key: "/help", label: "commands" },
+  ];
+  const rightMin = rightCandidates.reduce((sum, item, idx) => sum + (idx > 0 ? 2 : 0) + item.key.length + 1 + item.label.length, 0);
+
+  // Running state: cute animated loader persona on the left + esc interrupt!
+  if (cancelling && hint.kind === "running") {
+    return (
+      <box style={{ flexDirection: "row", justifyContent: "space-between", paddingX: 2, backgroundColor: theme.bg, flexShrink: 0 }}>
+        <text wrapMode="none">
+          <span fg={theme.amber}>stopping run…</span>
+          <span fg={theme.textFaint}>{"   "}</span>
+          <span fg={theme.text} attributes={TextAttributes.BOLD}>
+            esc
+          </span>
+          <span fg={theme.textFaint}> force stop</span>
+        </text>
+        <text wrapMode="none">{renderKeyItems(fitKeyItems([{ key: "ctrl+c", label: "quit" }], Math.max(10, maxWidth - 30)))}</text>
+      </box>
+    );
+  }
+
+  if (hint.kind === "running" || loader) {
+    const interruptLen = 16; // "   esc interrupt"
+    // Give the animated loader persona generous room first so its name/verb/context aren't needlessly clipped.
+    const leftBudget = Math.max(16, maxWidth - interruptLen - 2);
+    const loaderDisplay = loader
+      ? loaderParts(loader.persona, loader.context, frameTick, still, leftBudget)
+      : undefined;
+    const loaderLen = loaderDisplay ? Array.from(loaderDisplay.text).length : 8;
+    const rightSpace = Math.max(0, maxWidth - loaderLen - interruptLen - 2);
+    const rightShown = fitKeyItems(rightCandidates, rightSpace);
+    return (
+      <box style={{ flexDirection: "row", justifyContent: "space-between", paddingX: 2, backgroundColor: theme.bg, flexShrink: 0 }}>
+        <text wrapMode="none">
+          {loaderDisplay && loader ? (
+            <>
+              <span fg={loaderColor(loader.persona, theme.color)} attributes={TextAttributes.BOLD}>
+                {loaderDisplay.frame} {loaderDisplay.name}
+                {loaderDisplay.verb ? ` ${loaderDisplay.verb}` : ""}
+              </span>
+              {loaderDisplay.context ? <span fg={theme.textDim}>{` · ${loaderDisplay.context}`}</span> : null}
+            </>
           ) : (
-            <span key={entry.key} fg={theme.textDim}>
-              {entry.content}
-            </span>
-          ),
-        )}
-      </text>
+            <span fg={theme.goldBright}>working…</span>
+          )}
+          <span fg={theme.textFaint}>{"   "}</span>
+          <span fg={theme.text} attributes={TextAttributes.BOLD}>
+            esc
+          </span>
+          <span fg={theme.textFaint}> interrupt</span>
+        </text>
+        {rightShown.length > 0 ? <text wrapMode="none">{renderKeyItems(rightShown)}</text> : <box />}
+      </box>
+    );
+  }
+
+  // Idle state: crisp, calm single row
+  const idleLeft: KeyItem[] = [
+    { key: "enter", label: "send" },
+    { key: "tab", label: "complete" },
+    { key: "esc", label: "cancel" },
+  ];
+  const leftShown = fitKeyItems(idleLeft, Math.max(16, maxWidth - rightMin - 4));
+  const leftLen = leftShown.reduce((sum, item, idx) => sum + (idx > 0 ? 2 : 0) + item.key.length + 1 + item.label.length, 0);
+  const rightShown = fitKeyItems(rightCandidates, Math.max(10, maxWidth - leftLen - 2));
+
+  return (
+    <box style={{ flexDirection: "row", justifyContent: "space-between", paddingX: 2, backgroundColor: theme.bg, flexShrink: 0 }}>
+      <text wrapMode="none">{renderKeyItems(leftShown)}</text>
+      <text wrapMode="none">{renderKeyItems(rightShown)}</text>
     </box>
   );
 }

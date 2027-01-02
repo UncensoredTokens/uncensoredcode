@@ -33,7 +33,7 @@ export function SubagentStrip({ subagents, width, tick }: SubagentStripProps) {
   const visible = subagents.slice(-3);
   const hidden = subagents.length - visible.length;
   return (
-    <box style={{ marginX: 1, paddingLeft: 1, border: ["left"], borderColor: theme.border, flexDirection: "column", flexShrink: 0 }}>
+    <box style={{ marginX: 1, paddingX: 2, backgroundColor: theme.bgPanel, border: ["left"], borderColor: theme.border, flexDirection: "column", flexShrink: 0 }}>
       <text fg={theme.textDim} wrapMode="none">
         <span fg={theme.text} attributes={TextAttributes.BOLD}>
           subagents

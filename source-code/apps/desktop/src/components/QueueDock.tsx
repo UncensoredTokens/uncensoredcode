@@ -67,8 +67,13 @@ export function QueueDock({ queue, waiting, running, onRemove, onRetry, onClear,
               </span>
               <span className="queue-row-order">{activeIndex >= 0 ? `#${activeIndex + 1}` : item.mode.toUpperCase()}</span>
               <span className="queue-row-mode">{activeIndex >= 0 ? item.mode.toUpperCase() : ""}</span>
-              <span className="queue-row-text" title={item.text}>
-                {item.text.replace(/\s+/g, " ")}
+              <span className="queue-row-text" title={item.text || (item.images && item.images.length > 0 ? "Image message" : "")}>
+                {item.images && item.images.length > 0 ? (
+                  <span className="queue-row-images">
+                    {item.images.length} image{item.images.length === 1 ? "" : "s"}
+                  </span>
+                ) : null}
+                {item.text.replace(/\s+/g, " ") || (item.images && item.images.length > 0 ? "Image message" : "")}
               </span>
               {terminallyRetryable && (
                 <button type="button" className="queue-row-btn" onClick={() => onRetry(item.id)} title="Retry at the end of the queue" aria-label="Retry queued message">

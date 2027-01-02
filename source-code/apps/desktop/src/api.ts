@@ -81,6 +81,7 @@ export interface ConfigPatch {
   defaultProviderId?: string;
   defaultModelId?: string;
   theme?: ThemeMode;
+  completionSound?: boolean;
   permissions?: Partial<ProviderPermissions>;
   compaction?: Partial<CompactionConfig>;
   swarmConcurrency?: number;

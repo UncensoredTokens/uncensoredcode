@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
-import { ArrowUp, ClipboardList, Command, CornerDownLeft, Hammer, Plug, ShieldCheck, Square, Users, Zap } from "lucide-react";
-import type { Mode, ModelInfo, ModelListResult, PlanUsageSummary, ProviderSummary, SessionAccess, ThinkingLevel, ThinkingSupport } from "@uncensoredcode/protocol";
+import { ArrowUp, ClipboardList, Command, CornerDownLeft, Hammer, ImagePlus, Plug, Plus, Square, Users, X } from "lucide-react";
+import { MAX_MESSAGE_IMAGES, messageImageDataUrl, type MessageImage, type Mode, type ModelInfo, type ModelListResult, type PlanUsageSummary, type ProviderSummary, type ThinkingLevel, type ThinkingSupport } from "@uncensoredcode/protocol";
 import {
   GUI_COMMANDS,
   commandCategory,
@@ -13,6 +13,7 @@ import {
 } from "../lib/commands";
 import type { UncensoredCodeCommandSpec } from "../lib/commands";
 import { CommandIcon } from "./CommandIcon";
+import { readImageFiles } from "../lib/images";
 import { ModelPicker } from "./ModelPicker";
 import { PlanUsageBadge } from "./PlanUsageBadge";
 import { ThinkingPicker } from "./ThinkingPicker";
@@ -20,7 +21,7 @@ import { Segmented, Spinner, cx } from "./ui";
 import type { SegmentedOption } from "./ui";
 
 const MODE_OPTIONS: SegmentedOption<Mode>[] = [
-  { value: "build", label: "Build", icon: <Hammer size={13} aria-hidden="true" />, title: "Build: edit files with approvals" },
+  { value: "build", label: "Build", icon: <Hammer size={13} aria-hidden="true" />, title: "Build: implement changes with full access" },
   { value: "plan", label: "Plan", icon: <ClipboardList size={13} aria-hidden="true" />, title: "Plan: research and propose a plan first" },
   { value: "swarm", label: "Swarm", icon: <Users size={13} aria-hidden="true" />, title: "Swarm: parallel workers on isolated branches" },
 ];
@@ -30,7 +31,7 @@ export interface ComposerProps {
   onModeChange: (mode: Mode) => void;
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string, images?: MessageImage[]) => Promise<boolean>;
   onCommand: (spec: UncensoredCodeCommandSpec, args: string) => Promise<boolean>;
   onStop: () => void;
   running: boolean;
@@ -54,8 +55,6 @@ export interface ComposerProps {
   onManageProviders: () => void;
   modelPickerRequest: { nonce: number; query: string };
   onAddProvider: () => void;
-  access: SessionAccess;
-  onOpenAccess: () => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -88,8 +87,6 @@ export function Composer({
   onManageProviders,
   modelPickerRequest,
   onAddProvider,
-  access,
-  onOpenAccess,
   inputRef,
 }: ComposerProps) {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
@@ -97,6 +94,20 @@ export function Composer({
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
+  const [images, setImages] = useState<MessageImage[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [readingImages, setReadingImages] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imagesRef = useRef<MessageImage[]>([]);
+  const readingRef = useRef(false);
+  const attachGenerationRef = useRef(0);
+  const updateImages = (updater: (previous: MessageImage[]) => MessageImage[]) => {
+    const next = updater(imagesRef.current);
+    imagesRef.current = next;
+    setImages(next);
+  };
 
   const setRefs = (node: HTMLTextAreaElement | null) => {
     localRef.current = node;
@@ -128,6 +139,49 @@ export function Composer({
   useEffect(() => {
     setPaletteIndex(0);
   }, [slashQuery]);
+
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(event.target as Node)) setAddMenuOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setAddMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [addMenuOpen]);
+
+  const selectedModel = useMemo(() => {
+    if (!selectedProviderId || !selectedModelId) return undefined;
+    return modelInfo[selectedProviderId]?.models.find((model) => model.id === selectedModelId);
+  }, [modelInfo, selectedProviderId, selectedModelId]);
+  const visionCapable = selectedModel?.capabilities.vision === true;
+
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0 || readingRef.current) return;
+    readingRef.current = true;
+    setReadingImages(true);
+    const generation = attachGenerationRef.current;
+    try {
+      const { images: next, errors } = await readImageFiles(files, imagesRef.current.length);
+      if (generation !== attachGenerationRef.current) return;
+      if (next.length > 0) updateImages((prev) => [...prev, ...next].slice(0, MAX_MESSAGE_IMAGES));
+      setAttachmentError(errors.length > 0 ? errors.join(" ") : null);
+    } finally {
+      readingRef.current = false;
+      setReadingImages(false);
+    }
+  };
+
+  const removeImage = (id: string) => {
+    updateImages((prev) => prev.filter((image) => image.id !== id));
+    setAttachmentError(null);
+  };
 
   const focusEnd = () => {
     window.requestAnimationFrame(() => {
@@ -165,9 +219,19 @@ export function Composer({
     focusEnd();
   };
 
+  const swarmImages = images.length > 0 && mode === "swarm";
+  const visionBlocked = images.length > 0 && !visionCapable;
+  const attachmentWarning = swarmImages
+    ? "Images aren't available in Swarm mode. Switch to Build or Plan to send them."
+    : visionBlocked
+      ? "Selected model can't read images. Choose a vision-capable model to send."
+      : null;
+  const hasContent = trimmed.length > 0 || images.length > 0;
+
   const submit = async () => {
     const text = draft.trim();
-    if (!text) return;
+    const attached = images;
+    if (!text && attached.length === 0) return;
     if (text.startsWith("/")) {
       const parsed = parseGuiCommand(text);
       if (parsed) {
@@ -175,12 +239,16 @@ export function Composer({
         return;
       }
     }
-    if (!hasProviders || !workspaceReady) return;
+    if (readingImages || !hasProviders || !workspaceReady) return;
     if (busy && !canQueue) return;
-    const ok = await onSend(text);
+    if (attached.length > 0 && (mode === "swarm" || !visionCapable)) return;
+    const ok = await onSend(text, attached.length > 0 ? attached : undefined);
     if (ok) {
-      remember(text);
+      remember(text || (attached.length > 0 ? "Shared image" : ""));
       onDraftChange("");
+      attachGenerationRef.current += 1;
+      updateImages(() => []);
+      setAttachmentError(null);
       setPaletteOpen(true);
     }
   };
@@ -265,7 +333,11 @@ export function Composer({
                 ? "Give the swarm a goal to split into parallel tasks…"
                 : "Ask UncensoredCode to build, fix, or explain…";
 
-  const sendDisabled = !trimmed || (exactKnown ? false : (busy && !canQueue) || !hasProviders || !workspaceReady);
+  const sendDisabled =
+    !hasContent ||
+    readingImages ||
+    (images.length > 0 && (visionBlocked || swarmImages)) ||
+    (exactKnown ? false : (busy && !canQueue) || !hasProviders || !workspaceReady);
   const showStop = running || waiting;
   const showSend = !showStop || canQueue;
 
@@ -319,6 +391,37 @@ export function Composer({
           </div>
         )}
 
+        {images.length > 0 && (
+          <div className="composer-attachments" role="group" aria-label="Attached images">
+            {images.map((image) => (
+              <div key={image.id} className="composer-attachment">
+                <img className="composer-attachment-thumb" src={messageImageDataUrl(image)} alt={image.name} />
+                <span className="composer-attachment-name" title={image.name}>
+                  {image.name}
+                </span>
+                <button
+                  type="button"
+                  className="composer-attachment-remove"
+                  onClick={() => removeImage(image.id)}
+                  aria-label={`Remove ${image.name}`}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {attachmentError && (
+          <div className="composer-attachment-note is-error" role="alert">
+            {attachmentError}
+          </div>
+        )}
+        {attachmentWarning && (
+          <div className="composer-attachment-note is-warning" role="alert">
+            {attachmentWarning}
+          </div>
+        )}
+
         {!hasProviders && (
           <div className="composer-blocked">
             <span className="composer-blocked-icon">
@@ -348,20 +451,54 @@ export function Composer({
 
         <div className="composer-foot">
           <div className="composer-foot-left">
-            <button
-              type="button"
-              className={cx("access-chip", access === "full" && "is-full")}
-              onClick={onOpenAccess}
-              aria-label={`Session access: ${access === "full" ? "Full Access" : "Ask"} — change`}
-              title={
-                access === "full"
-                  ? "Full Access: commands, edits, and writes run without asking in this session. Click to change."
-                  : "Ask: edits and commands pause for approval. Click to switch to Full Access or review session grants."
-              }
-            >
-              {access === "full" ? <Zap size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
-              <span>{access === "full" ? "Full Access" : "Ask"}</span>
-            </button>
+            <div className="composer-add" ref={addMenuRef}>
+              <button
+                type="button"
+                className={cx("composer-add-btn", addMenuOpen && "is-open")}
+                onClick={() => setAddMenuOpen((value) => !value)}
+                aria-label="Add to message"
+                aria-haspopup="menu"
+                aria-expanded={addMenuOpen}
+                title="Add to message"
+              >
+                <Plus size={16} aria-hidden="true" />
+              </button>
+              {addMenuOpen && (
+                <div className="composer-add-menu" role="menu" aria-label="Add to message">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="composer-add-item"
+                    disabled={mode === "swarm" || readingImages}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                  >
+                    <ImagePlus size={16} aria-hidden="true" />
+                    <span>
+                      <strong>Upload images</strong>
+                      <small>{mode === "swarm" ? "Not available in Swarm mode" : "PNG, JPG, WebP, or GIF up to 5 MB"}</small>
+                    </span>
+                  </button>
+                </div>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="composer-file-input"
+                tabIndex={-1}
+                aria-hidden="true"
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const files = input.files ? Array.from(input.files) : [];
+                  input.value = "";
+                  void handleFiles(files);
+                }}
+              />
+            </div>
             <Segmented value={mode} options={MODE_OPTIONS} onChange={onModeChange} ariaLabel="Session mode" size="sm" />
             <ModelPicker
               providers={providers}
@@ -398,13 +535,13 @@ export function Composer({
                 disabled={sendDisabled}
                 aria-label={canQueue ? "Queue message" : mode === "swarm" ? "Start swarm" : "Send message"}
                 title={
-                  trimmed
+                  hasContent
                     ? canQueue
                       ? "Queue message for the next turn"
                       : mode === "swarm" && !exactKnown
                         ? "Start swarm"
                         : "Send message"
-                    : "Write a message first"
+                    : "Write a message or attach an image"
                 }
               >
                 {sending && !canQueue ? <Spinner size={16} /> : exactKnown ? <CornerDownLeft size={16} aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}

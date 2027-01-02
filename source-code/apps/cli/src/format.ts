@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import type { Checkpoint, Plan, PlanTask, SessionSummary, TaskStatus, Usage } from "@uncensoredcode/protocol";
+import type { Checkpoint, Plan, PlanTask, RunStats, SessionSummary, TaskStatus, Usage } from "@uncensoredcode/protocol";
 
 export interface Painter {
   enabled: boolean;
@@ -137,6 +137,125 @@ export function formatTokens(count: number | undefined): string {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)}M`;
 }
 
+export function formatExactTokens(count: number | undefined): string {
+  if (count === undefined || !Number.isFinite(count)) return "0";
+  return Math.round(count).toLocaleString("en-US");
+}
+
+export function formatClockTime(iso: string | undefined): string {
+  if (!iso) return "";
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  const date = new Date(time);
+  const hours24 = date.getHours();
+  const suffix = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours12}:${minutes} ${suffix}`;
+}
+
+export function formatElapsedMs(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return formatDuration(ms);
+}
+
+export function toolGlyph(name: string): string {
+  switch (name) {
+    case "read":
+      return "→";
+    case "grep":
+    case "glob":
+      return "*";
+    case "write":
+    case "edit":
+      return "✎";
+    case "bash":
+    case "bash_job":
+      return "$";
+    case "web_search":
+    case "web_fetch":
+      return "↗";
+    case "subagent":
+      return "◇";
+    case "submit_plan":
+    case "update_task":
+      return "▣";
+    default:
+      return "·";
+  }
+}
+
+export function displayToolLabel(name: string): string {
+  switch (name) {
+    case "read":
+      return "Read";
+    case "write":
+      return "Write";
+    case "edit":
+      return "Edit";
+    case "glob":
+      return "Glob";
+    case "grep":
+      return "Grep";
+    case "bash":
+      return "Bash";
+    case "bash_job":
+      return "Job";
+    case "web_search":
+      return "Search";
+    case "web_fetch":
+      return "Fetch";
+    case "subagent":
+      return "Subagent";
+    case "submit_plan":
+      return "Plan";
+    case "update_task":
+      return "Task";
+    default:
+      return name;
+  }
+}
+
+export function compactToolResultHint(name: string, result: string | undefined, status: string): string {
+  if (status === "error") return "failed";
+  if (status === "cancelled") return "stopped";
+  if (!result) return "";
+  const trimmed = result.trim();
+  if (!trimmed) return "";
+  if (name === "grep" || name === "glob") {
+    const matchCount = trimmed.match(/\b(\d+)\s+match(?:es)?\b/i) ?? trimmed.match(/\b(\d+)\s+file(?:s)?\b/i);
+    if (matchCount) {
+      const n = Number(matchCount[1]);
+      return name === "grep" ? `${n} ${n === 1 ? "match" : "matches"}` : `${n} ${n === 1 ? "file" : "files"}`;
+    }
+    const lines = trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    if (lines.length === 1 && /no matches|none found|0 files/i.test(lines[0])) return "0 matches";
+    if (lines.length > 0) return `${lines.length} ${lines.length === 1 ? "match" : "matches"}`;
+  }
+  if (name === "read") {
+    const lines = trimmed.split(/\r?\n/);
+    if (lines.length > 1) return `${lines.length} lines`;
+  }
+  if (name === "write" || name === "edit") {
+    const bytes = trimmed.match(/\b(\d+)\s+bytes?\b/i);
+    if (bytes) return `${bytes[1]}B`;
+  }
+  return "";
+}
+
+export function displayModelName(model: string | undefined, fallback?: string): string {
+  const raw = (model ?? "").trim() || (fallback ?? "").trim() || "model";
+  const tail = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  return tail.replace(/:free$/i, "").replace(/[_-]+/g, " ").trim() || raw;
+}
+
+export function formatRunStatsLine(stats: RunStats): string {
+  const seconds = stats.durationMs < 60_000 ? `${(stats.durationMs / 1000).toFixed(1)}s` : formatDuration(stats.durationMs);
+  return `${formatTokens(stats.totalTokens)} tokens · ${stats.tokensPerSecond.toFixed(1)} tok/s · ${seconds}`;
+}
+
 export function formatContextWindow(tokens: number | undefined): string {
   if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return "—";
   if (tokens >= 1_000_000) {
@@ -234,6 +353,12 @@ export function summarizeToolArgs(name: string, rawArgs: string): string {
     case "bash":
       summary = pick("command", "cmd", "script");
       break;
+    case "bash_job": {
+      const action = pick("action");
+      const job = pick("jobId", "job_id", "id");
+      summary = [action, job].filter(Boolean).join(" ") || "background job";
+      break;
+    }
     case "glob":
       summary = pick("pattern", "glob", "path");
       break;

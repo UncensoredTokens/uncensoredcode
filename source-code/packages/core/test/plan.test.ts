@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { Plan } from "@uncensoredcode/protocol";
 import { PLAN_STEP_BUDGET, isPlanSmallTalk } from "../src/prompts/plan";
+import { normalizeSessionRecord } from "../src/store";
 import { eventsOfType, setupFakeEngine } from "./helpers";
 
 describe("plan mode without approval gates", () => {
@@ -572,12 +573,20 @@ describe("plan mode without approval gates", () => {
       const final = ctx.engine.getSession(session.id);
       expect(final.status).toBe("idle");
       expect(final.mode).toBe("build");
-      expect(final.plan?.tasks[0].status).toBe("done");
-      expect(final.plan?.tasks[0].notes).toBe("Implemented and verified");
+      expect(final.plan).toBeUndefined();
       const toolResults = final.messages.filter((message) => message.role === "tool");
       expect(toolResults.some((message) => message.content.includes('Task t1 "Write hello.ts" -> done.'))).toBe(true);
       expect(toolResults.some((message) => message.content.includes("Notes: Implemented and verified"))).toBe(true);
+      expect(toolResults.some((message) => message.content.includes("current plan has been cleared"))).toBe(true);
       expect(toolResults.some((message) => message.content.includes('Task t1 "Write hello.ts" -> in_progress.'))).toBe(true);
+      expect(eventsOfType(ctx.events, "plan.cleared")).toHaveLength(1);
+      const cleared = eventsOfType(ctx.events, "plan.cleared")[0];
+      expect(cleared?.plan.goal).toBe("Write greeting");
+      expect(cleared?.plan.tasks[0]?.status).toBe("done");
+      expect(cleared?.plan.tasks[0]?.notes).toBe("Implemented and verified");
+      expect(final.planHistory).toHaveLength(1);
+      expect(final.planHistory?.[0]?.id).toBe(cleared?.plan.id);
+      expect(final.planHistory?.[0]?.tasks.every((task) => task.status === "done")).toBe(true);
       const buildRequest = ctx.adapter.requests.find((request) => request.tools.some((tool) => tool.name === "update_task"));
       expect(buildRequest?.messages[0].content).toContain("Current plan from Plan mode");
       expect(buildRequest?.messages[0].content).not.toContain("Approved plan");
@@ -640,6 +649,264 @@ describe("plan mode without approval gates", () => {
         const loaded = reloaded.getSession(session.id);
         expect(loaded.status).toBe("idle");
         expect(loaded.plan?.goal).toBe("Old plan");
+      } finally {
+        await reloaded.close();
+      }
+    } finally {
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      } catch {
+        void 0;
+      }
+    }
+  });
+
+  test("first plan in a non-empty project requires a completed research subagent", async () => {
+    let mainCalls = 0;
+    const ctx = await setupFakeEngine(
+      {
+        steps: (request) => {
+          if (!request.tools.some((tool) => tool.name === "submit_plan")) {
+            return { text: "Discovery report: the project has a README and one entry module." };
+          }
+          mainCalls += 1;
+          if (mainCalls === 1) {
+            return {
+              toolCalls: [
+                {
+                  id: "c1",
+                  name: "submit_plan",
+                  arguments: JSON.stringify({ goal: "Ship feature Y", summary: "Summary", tasks: [{ id: "t1", title: "Task", description: "Do it" }] }),
+                },
+              ],
+            };
+          }
+          if (mainCalls === 2) {
+            return {
+              toolCalls: [
+                {
+                  id: "c2",
+                  name: "subagent",
+                  arguments: JSON.stringify({ title: "Discover project", task: "Inspect the project structure and tests.", access: "research" }),
+                },
+              ],
+            };
+          }
+          return {
+            toolCalls: [
+              {
+                id: "c3",
+                name: "submit_plan",
+                arguments: JSON.stringify({ goal: "Ship feature Y", summary: "Summary", tasks: [{ id: "t1", title: "Task", description: "Do it" }] }),
+              },
+            ],
+          };
+        },
+      },
+      "fake",
+      { files: { "README.md": "# Project\n" } },
+    );
+    try {
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "Plan feature Y", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      const final = ctx.engine.getSession(session.id);
+      expect(final.status).toBe("idle");
+      const toolResults = final.messages.filter((message) => message.role === "tool");
+      expect(toolResults[0]?.isError).toBe(true);
+      expect(toolResults[0]?.content).toContain("submit_plan rejected");
+      expect(toolResults[0]?.content).toContain("research subagent");
+      expect(toolResults.some((message) => message.toolName === "subagent" && !message.isError)).toBe(true);
+      expect(final.plan?.goal).toBe("Ship feature Y");
+      expect(final.plan?.tasks[0]?.status).toBe("pending");
+      expect(final.subagents.some((agent) => agent.access === "research" && agent.status === "done")).toBe(true);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("plan history keeps only valid completed snapshots and skips the legacy active plan", () => {
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const completed: Plan = {
+      id: "plan_hist",
+      goal: "Historic goal",
+      summary: "Historic summary",
+      tasks: [{ id: "t1", title: "Done task", description: "Done", status: "done", files: ["a.ts"], notes: "ok" }],
+      risks: ["risk"],
+      createdAt,
+      updatedAt: createdAt,
+    };
+    const record = normalizeSessionRecord({
+      id: "ses-history",
+      workspace: "/work/demo",
+      plan: { ...completed, id: "plan_legacy" },
+      planHistory: [
+        completed,
+        { ...completed, id: "plan_running", tasks: [{ ...completed.tasks[0], status: "in_progress" }] },
+        { id: "plan_bad", tasks: "nope" },
+        { ...completed, tasks: [{ id: 1 }] },
+        { ...completed },
+      ],
+      messages: [],
+    });
+    expect(record?.plan).toBeUndefined();
+    expect(record?.planHistory?.map((plan) => plan.id)).toEqual(["plan_hist"]);
+    expect(record?.planHistory?.[0]?.tasks[0]?.files).toEqual(["a.ts"]);
+    expect(record?.planHistory?.[0]?.risks).toEqual(["risk"]);
+    expect(normalizeSessionRecord({ id: "ses-empty", workspace: "/work/demo", planHistory: [{ id: "x" }] })?.planHistory).toBeUndefined();
+    const active = normalizeSessionRecord({
+      id: "ses-active",
+      workspace: "/work/demo",
+      plan: {
+        id: "plan_active",
+        goal: "Active",
+        summary: "Active",
+        tasks: [{ id: "t1", title: "Pending", description: "Work", status: "pending", files: ["a.ts"] }],
+        risks: [],
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
+    expect(active?.plan?.tasks[0]?.status).toBe("pending");
+    expect(active?.plan?.tasks[0]?.files).toEqual(["a.ts"]);
+    const malformed = normalizeSessionRecord({
+      id: "ses-malformed",
+      workspace: "/work/demo",
+      plan: { id: "plan_bad", tasks: [{ id: "t1", title: 5, status: "pending" }] },
+    });
+    expect(malformed?.plan).toBeUndefined();
+    const checkpoint = { id: "cp1", label: "checkpoint", beforeSha: "aaa", messageIndex: 0, createdAt };
+    const legacyUndone = normalizeSessionRecord({
+      id: "ses-undone-legacy",
+      workspace: "/work/demo",
+      undone: [{ checkpoint, afterSha: "bbb", messages: [], undoneAt: createdAt, compactedUpTo: 0 }],
+    });
+    expect(legacyUndone?.undone[0]?.planState).toBeUndefined();
+    const snapshotted = normalizeSessionRecord({
+      id: "ses-undone-new",
+      workspace: "/work/demo",
+      undone: [{ checkpoint, afterSha: "bbb", messages: [], undoneAt: createdAt, compactedUpTo: 0, planState: true, plan: completed, planHistory: [completed] }],
+    });
+    expect(snapshotted?.undone[0]?.planState).toBe(true);
+    expect(snapshotted?.undone[0]?.plan?.id).toBe("plan_hist");
+    expect(snapshotted?.undone[0]?.planHistory?.[0]?.id).toBe("plan_hist");
+  });
+
+  test("retracting build turns reverts active progress and restores a plan that was just completed", async () => {
+    const ctx = await setupFakeEngine({
+      steps: (request) => {
+        if (request.tools.some((tool) => tool.name === "submit_plan")) {
+          return {
+            toolCalls: [
+              {
+                name: "submit_plan",
+                arguments: JSON.stringify({
+                  goal: "Two step feature",
+                  summary: "Two tasks",
+                  tasks: [
+                    { id: "t1", title: "First task", description: "Do first" },
+                    { id: "t2", title: "Second task", description: "Do second" },
+                  ],
+                }),
+              },
+            ],
+          };
+        }
+        const lastUserIndex = request.messages.findLastIndex((message) => message.role === "user");
+        const userText = lastUserIndex >= 0 ? request.messages[lastUserIndex].content : "";
+        const turnTools = request.messages
+          .slice(lastUserIndex + 1)
+          .filter((message) => message.role === "tool")
+          .map((message) => message.toolName);
+        if (turnTools.includes("update_task")) return { text: "Finished." };
+        if (userText.includes("complete all")) {
+          return {
+            toolCalls: [
+              { id: `u-${request.messages.length}-1`, name: "update_task", arguments: JSON.stringify({ taskId: "t1", status: "done", notes: "t1 done" }) },
+              { id: `u-${request.messages.length}-2`, name: "update_task", arguments: JSON.stringify({ taskId: "t2", status: "done", notes: "t2 done" }) },
+            ],
+          };
+        }
+        if (userText.includes("do first")) {
+          return {
+            toolCalls: [
+              { id: `u-${request.messages.length}-1`, name: "update_task", arguments: JSON.stringify({ taskId: "t1", status: "done", notes: "first done" }) },
+            ],
+          };
+        }
+        return { text: "Nothing to do." };
+      },
+    });
+    try {
+      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.sendMessage(session.id, { text: "Plan a two step feature", mode: "plan" });
+      await ctx.engine.waitForIdle(session.id);
+      await ctx.engine.sendMessage(session.id, { text: "do first task", mode: "build" });
+      await ctx.engine.waitForIdle(session.id);
+      let current = ctx.engine.getSession(session.id);
+      expect(current.plan?.tasks.map((task) => task.status)).toEqual(["done", "pending"]);
+      const firstBuildUser = current.messages.filter((message) => message.role === "user").at(-1);
+      if (!firstBuildUser) throw new Error("missing first build user message");
+      await ctx.engine.retractMessage(session.id, { messageId: firstBuildUser.id });
+      current = ctx.engine.getSession(session.id);
+      expect(current.plan?.tasks.map((task) => task.status)).toEqual(["pending", "pending"]);
+      expect(current.plan?.tasks[0]?.notes).toBeUndefined();
+      expect(current.planHistory).toEqual([]);
+
+      await ctx.engine.sendMessage(session.id, { text: "complete all tasks", mode: "build" });
+      await ctx.engine.waitForIdle(session.id);
+      current = ctx.engine.getSession(session.id);
+      expect(current.plan).toBeUndefined();
+      expect(current.planHistory).toHaveLength(1);
+      expect(current.planHistory?.[0]?.updatedAt).toBeTruthy();
+      const secondBuildUser = current.messages.filter((message) => message.role === "user").at(-1);
+      if (!secondBuildUser) throw new Error("missing second build user message");
+      await ctx.engine.retractMessage(session.id, { messageId: secondBuildUser.id });
+      current = ctx.engine.getSession(session.id);
+      expect(current.plan?.tasks.map((task) => task.status)).toEqual(["pending", "pending"]);
+      expect(current.plan?.tasks[0]?.notes).toBeUndefined();
+      expect(current.planHistory).toEqual([]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("legacy all-done plans and Ask access are migrated away on load", async () => {
+    const { UncensoredCodeEngine } = await import("../src");
+    const root = mkdtempSync(path.join(os.tmpdir(), "uncensoredcode-plan-done-migration-"));
+    const home = path.join(root, "home");
+    const workspace = path.join(root, "workspace");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(path.join(workspace, "README.md"), "hello\n", "utf8");
+    const engine = new UncensoredCodeEngine({ homeDir: home, verificationGate: false });
+    await engine.init();
+    try {
+      await engine.createProvider({ id: "demo", kind: "mock", models: ["uncensoredcode-demo"], defaultModel: "uncensoredcode-demo" });
+      const session = await engine.createSession({ workspace });
+      engine["store"].save({
+        ...session,
+        status: "idle",
+        mode: "plan",
+        access: "ask",
+        plan: {
+          id: "plan_done",
+          goal: "Old finished plan",
+          summary: "Finished",
+          tasks: [{ id: "t1", title: "Done task", description: "Done", status: "done" }],
+          risks: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      await engine.close();
+      const reloaded = new UncensoredCodeEngine({ homeDir: home, verificationGate: false });
+      await reloaded.init();
+      try {
+        const loaded = reloaded.getSession(session.id);
+        expect(loaded.plan).toBeUndefined();
+        expect(loaded.access).toBe("full");
+        expect(loaded.mode).toBe("plan");
       } finally {
         await reloaded.close();
       }

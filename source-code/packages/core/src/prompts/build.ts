@@ -34,9 +34,10 @@ export function buildBuildSystemPrompt(input: { workspace: string; plan?: string
   lines.push("- web_fetch: open a public http(s) URL and return its readable text and links (url, optional maxChars). Never guess URLs from snippets.");
   lines.push("- write: create or overwrite a file; parent directories are created automatically.");
   lines.push("- edit: replace an exact oldString with newString in an existing file. Include enough context to make the match unique, or set replaceAll.");
-  lines.push("- bash: run a shell command in the workspace root (Windows PowerShell 5.1 on Windows, bash elsewhere; non-interactive). Use PowerShell syntax on Windows, single-quoted strings for values containing special characters, and `;` instead of `&&` to chain commands. Pass timeoutMs for slow commands.");
-  lines.push("- update_task: update the status of a plan task (pending, in_progress, done, blocked, cancelled) as you work through the current plan.");
-  lines.push("- subagent: delegate a self-contained task with a fresh context. Use research for read-only investigation, workspace for permitted edits, and verify for independent verification.");
+  lines.push("- bash: run a shell command in the workspace root (Windows PowerShell 5.1 on Windows, bash elsewhere; non-interactive). Use PowerShell syntax on Windows, single-quoted strings for values containing special characters, and `;` instead of `&&` to chain commands. Pass timeoutMs for slow commands. Set background: true to offload a long-running command (server, watcher, long build) and keep working while it runs in its own process in the workspace root. Background jobs do not inherit cd or environment changes from the foreground shell.");
+  lines.push("- bash_job: control background jobs started with bash background: true. Use list, output, wait, and kill. Wait for jobs instead of busy-polling, continue useful work while they run, and before finishing wait for or stop every job you started.");
+  lines.push("- update_task: update the status of a plan task (pending, in_progress, done, blocked, cancelled) as you work through the current plan. Marking the last remaining task done completes and clears the current plan automatically; finish with a summary and do not call update_task again.");
+  lines.push("- subagent: delegate a self-contained task with a fresh context. Use research for read-only investigation, workspace for edits with full access, and verify for independent read-only verification. Use research subagents for project discovery when planning or exploring.");
   lines.push("");
   lines.push("Working rules:");
   lines.push(pathRule());
@@ -48,7 +49,7 @@ export function buildBuildSystemPrompt(input: { workspace: string; plan?: string
     lines.push("");
     lines.push("Current plan from Plan mode (context and checklist, not an approval gate):");
     lines.push(input.plan);
-    lines.push("Keep the checklist current with update_task: mark the task in_progress when you start it, mark it done only after verifying it, and put what changed and what was verified in notes. Mark blocked or cancelled tasks with the reason in notes.");
+    lines.push("Keep the checklist current with update_task: mark the task in_progress when you start it, mark it done only after verifying it, and put what changed and what was verified in notes. Mark blocked or cancelled tasks with the reason in notes. When the last task is marked done, the plan is cleared and no longer appears in later prompts.");
   }
   return lines.join("\n");
 }

@@ -1,3 +1,4 @@
+import { messageImageDataUrl } from "@uncensoredcode/protocol";
 import type {
   ModelInfo,
   ModelListResult,
@@ -35,6 +36,7 @@ export interface AnthropicContentBlock {
   tool_use_id?: string;
   content?: string;
   is_error?: boolean;
+  source?: { type: string; media_type?: string; data?: string; url?: string };
 }
 
 export interface AnthropicMessage {
@@ -72,6 +74,15 @@ export function mapAnthropicMessages(messages: ChatMessage[]): { system: string;
       continue;
     }
     if (message.role === "user") {
+      if (message.images && message.images.length > 0) {
+        const blocks: AnthropicContentBlock[] = [];
+        if ((message.content ?? "").trim()) blocks.push({ type: "text", text: message.content });
+        for (const image of message.images) {
+          blocks.push({ type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data } });
+        }
+        out.push({ role: "user", content: blocks });
+        continue;
+      }
       out.push({ role: "user", content: message.content ?? "" });
       continue;
     }

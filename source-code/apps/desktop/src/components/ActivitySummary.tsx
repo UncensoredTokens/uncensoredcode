@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Brain, Check, ChevronDown, CircleAlert, Square } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Square } from "lucide-react";
 import { summarizeActivity } from "@uncensoredcode/protocol";
-import { estimateTokensFromText } from "../lib/context";
-import { formatTokens, shortPath, truncate } from "../lib/format";
+import { shortPath, truncate } from "../lib/format";
 import { extractToolView } from "../lib/toolView";
 import { ToolCard } from "./ToolCard";
 import { Spinner, cx } from "./ui";
@@ -55,33 +54,10 @@ function currentAction(tool: ActivityTool): string {
   return tool.summary || `Using ${tool.name}`;
 }
 
-function ReasoningDetails({ text, live }: { text: string; live?: boolean }) {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className={cx("activity-reasoning", open && "is-open")}>
-      <button type="button" className="activity-reasoning-toggle" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        <Brain size={13} aria-hidden="true" />
-        <span>{live ? "Reasoning while working" : "Reasoning"}</span>
-        {live && <span className="reasoning-live-dot" aria-hidden="true" />}
-        <span className="activity-reasoning-size">{formatTokens(estimateTokensFromText(text))} tokens</span>
-        <ChevronDown size={13} className={cx("tool-chevron", open && "is-open")} aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="activity-reasoning-body" tabIndex={0}>
-          {text}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export interface ActivitySummaryProps {
   tools: ActivityTool[];
   live?: boolean;
   liveLabel?: string;
-  reasoning?: string;
-  showReasoning?: boolean;
   defaultExpanded?: boolean;
   revealAll?: boolean;
 }
@@ -90,8 +66,6 @@ export function ActivitySummary({
   tools,
   live = false,
   liveLabel,
-  reasoning,
-  showReasoning = false,
   defaultExpanded = false,
   revealAll = false,
 }: ActivitySummaryProps) {
@@ -120,11 +94,10 @@ export function ActivitySummary({
   }, [failedOnly, stats.failed]);
 
   const running = tools.find((tool) => tool.status === "running");
-  const hasReasoning = Boolean(reasoning && showReasoning);
-  if (tools.length === 0 && !hasReasoning && !live) return null;
+  if (tools.length === 0 && !live) return null;
 
   const liveText = running ? currentAction(running) : liveLabel || (tools.length > 0 ? "Finishing up…" : "Thinking…");
-  const canExpand = tools.length > 0 || hasReasoning;
+  const canExpand = tools.length > 0;
   const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   const countText = stats.parts.join(" · ");
 
@@ -211,7 +184,6 @@ export function ActivitySummary({
               Showing {failedTools.length} failed {failedTools.length === 1 ? "tool" : "tools"}
             </div>
           )}
-          {hasReasoning && reasoning && <ReasoningDetails text={reasoning} live={live} />}
           {visibleTools.length > 0 && (
             <div className="activity-log" role="list" aria-label="Work log">
               {visibleTools.map((tool) => (

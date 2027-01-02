@@ -269,7 +269,7 @@ export function AgentsModal({ client, session, viewport, onSessionUpdated, onClo
             No subagents yet. Ask the main agent to delegate, or press n to give one a self-contained task.
           </text>
           <text fg={theme.textFaint} wrapMode="word">
-            Research agents are read-only, including web research. Workspace agents can edit under the session's normal permissions.
+            Research agents are read-only, including web research. Workspace agents edit files with full access.
           </text>
         </box>
       ) : (
@@ -322,7 +322,7 @@ export function AgentsModal({ client, session, viewport, onSessionUpdated, onClo
             />
           </box>
           <text fg={access === "workspace" ? theme.amber : theme.info} wrapMode="none">
-            {`access ${access === "workspace" ? "workspace (write under normal permissions)" : "research (read-only)"} · tab to change`}
+            {`access ${access === "workspace" ? "workspace (write with full access)" : "research (read-only)"} · tab to change`}
           </text>
         </>
       ) : null}

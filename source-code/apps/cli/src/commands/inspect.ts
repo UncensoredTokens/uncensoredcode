@@ -329,7 +329,7 @@ export async function doctorCommand(argv: string[]): Promise<number> {
   if (config) {
     const defaultModel = config.config.defaultModelId ?? "auto";
     lines.push(
-      `${ok} ${label("config")} ${paint.dim("default")} ${config.config.defaultProviderId ?? "auto"}/${defaultModel} ${paint.dim(`· swarm ${config.config.swarmConcurrency} · permissions write=${config.config.permissions.write} edit=${config.config.permissions.edit} bash=${config.config.permissions.bash}`)}`,
+      `${ok} ${label("config")} ${paint.dim("default")} ${config.config.defaultProviderId ?? "auto"}/${defaultModel} ${paint.dim(`· swarm ${config.config.swarmConcurrency} · sound ${config.config.completionSound === false ? "off" : "on"}`)}`,
     );
   } else {
     lines.push(`${badMark} ${label("config")} ${paint.red(errors.find((entry) => entry.startsWith("config:")) ?? "unavailable")}`);

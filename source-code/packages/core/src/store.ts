@@ -6,6 +6,9 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_THINKING_LEVEL,
   PERMISSION_TOOL_NAMES,
+  appendPlanHistory,
+  isPlanComplete,
+  normalizeMessageImages,
   isThinkingLevel,
   PROVIDER_KINDS,
   PROVIDER_PRESET_IDS,
@@ -14,6 +17,7 @@ import {
   type Message,
   type Mode,
   type Plan,
+  type PlanTask,
   type ProviderConfig,
   type PermissionToolName,
   type ProviderKind,
@@ -184,6 +188,7 @@ export function loadConfig(home: string): UncensoredCodeConfig {
     const merged: UncensoredCodeConfig = {
       version: 1,
       theme: defaults.theme,
+      completionSound: typeof parsed.completionSound === "boolean" ? parsed.completionSound : (defaults.completionSound ?? true),
       permissions: {
         read: pickPermission(permissions.read, defaults.permissions.read),
         glob: pickPermission(permissions.glob, defaults.permissions.glob),
@@ -299,17 +304,38 @@ function normalizeCheckpoint(raw: unknown): Checkpoint | undefined {
   return checkpoint;
 }
 
+function normalizeMessageRecord(message: Message): Message {
+  if (!message || typeof message !== "object" || !Array.isArray(message.images)) return message;
+  const images = normalizeMessageImages(message.images);
+  if (images.length > 0) return { ...message, images };
+  const copy = { ...message };
+  delete copy.images;
+  return copy;
+}
+
 function normalizeUndone(raw: unknown): UndoneRecord | undefined {
   if (!isRecord(raw)) return undefined;
   const checkpoint = normalizeCheckpoint(raw.checkpoint);
   if (!checkpoint || typeof raw.afterSha !== "string") return undefined;
-  return {
+  const record: UndoneRecord = {
     checkpoint,
-    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]) : [],
+    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]).map(normalizeMessageRecord) : [],
     afterSha: raw.afterSha,
     undoneAt: typeof raw.undoneAt === "string" ? raw.undoneAt : nowIso(),
     compactedUpTo: typeof raw.compactedUpTo === "number" ? raw.compactedUpTo : 0,
   };
+  if (raw.planState === true) {
+    record.planState = true;
+    const plan = normalizePlanSnapshot(raw.plan, false);
+    if (plan) record.plan = plan;
+    let planHistory: Plan[] = [];
+    for (const item of Array.isArray(raw.planHistory) ? raw.planHistory : []) {
+      const snapshot = normalizePlanSnapshot(item, true);
+      if (snapshot) planHistory = appendPlanHistory(planHistory, snapshot);
+    }
+    if (planHistory.length > 0) record.planHistory = planHistory;
+  }
+  return record;
 }
 
 const SUBAGENT_STATUSES: SubagentStatus[] = ["queued", "running", "waiting", "done", "failed", "cancelled"];
@@ -330,6 +356,8 @@ function normalizeQueueItem(raw: unknown): SessionQueueItem | undefined {
     item.error = "Interrupted when the daemon stopped.";
     item.finishedAt = typeof raw.finishedAt === "string" ? raw.finishedAt : nowIso();
   } else if (typeof raw.error === "string" && raw.error) item.error = raw.error;
+  const images = normalizeMessageImages(raw.images);
+  if (images.length > 0) item.images = images;
   if (typeof raw.runId === "string") item.runId = raw.runId;
   if (typeof raw.startedAt === "string") item.startedAt = raw.startedAt;
   if (typeof raw.sentAt === "string") item.sentAt = raw.sentAt;
@@ -383,16 +411,57 @@ function normalizeSubagentRecord(raw: unknown): SubagentRecord | undefined {
   return record;
 }
 
+function normalizePlanSnapshot(raw: unknown, requireComplete: boolean): Plan | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id.trim() || !Array.isArray(raw.tasks)) return undefined;
+  const tasks: PlanTask[] = [];
+  for (const item of raw.tasks) {
+    if (!isRecord(item) || typeof item.id !== "string" || typeof item.title !== "string") return undefined;
+    const status = item.status;
+    if (status !== "pending" && status !== "in_progress" && status !== "done" && status !== "blocked" && status !== "cancelled") return undefined;
+    const task: PlanTask = {
+      id: item.id,
+      title: item.title,
+      description: typeof item.description === "string" ? item.description : "",
+      status,
+    };
+    if (typeof item.owner === "string" && item.owner.trim()) task.owner = item.owner;
+    if (Array.isArray(item.files)) task.files = item.files.filter((value): value is string => typeof value === "string");
+    if (Array.isArray(item.acceptance)) task.acceptance = item.acceptance.filter((value): value is string => typeof value === "string");
+    if (Array.isArray(item.dependsOn)) task.dependsOn = item.dependsOn.filter((value): value is string => typeof value === "string");
+    if (typeof item.notes === "string") task.notes = item.notes;
+    tasks.push(task);
+  }
+  if (tasks.length === 0) return undefined;
+  const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : nowIso();
+  const plan: Plan = {
+    id: raw.id,
+    goal: typeof raw.goal === "string" ? raw.goal : "",
+    summary: typeof raw.summary === "string" ? raw.summary : "",
+    tasks,
+    risks: Array.isArray(raw.risks) ? raw.risks.filter((value): value is string => typeof value === "string") : [],
+    createdAt,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
+  };
+  return requireComplete && !isPlanComplete(plan) ? undefined : plan;
+}
+
 export function normalizeSessionRecord(raw: unknown): SessionRecord | undefined {
   if (!isRecord(raw)) return undefined;
   if (typeof raw.id !== "string" || typeof raw.workspace !== "string") return undefined;
   const now = nowIso();
   const mode: Mode = raw.mode === "plan" || raw.mode === "swarm" ? raw.mode : "build";
   let status: SessionStatus = raw.status === "running" || raw.status === "waiting" || raw.status === "error" ? raw.status : "idle";
-  const plan = isRecord(raw.plan) ? (raw.plan as unknown as Plan) : undefined;
+  const rawPlan = isRecord(raw.plan) ? (raw.plan as unknown as Plan) : undefined;
+  const plan = rawPlan && Array.isArray(rawPlan.tasks) && !isPlanComplete(rawPlan) ? normalizePlanSnapshot(rawPlan, false) : undefined;
+  let planHistory: Plan[] = [];
+  for (const item of Array.isArray(raw.planHistory) ? raw.planHistory : []) {
+    const snapshot = normalizePlanSnapshot(item, true);
+    if (!snapshot || (plan && snapshot.id === plan.id)) continue;
+    planHistory = appendPlanHistory(planHistory, snapshot);
+  }
   if (status === "running") status = "idle";
   if (status === "waiting") status = "idle";
-  const access: SessionAccess = raw.access === "full" ? "full" : "ask";
+  const access: SessionAccess = "full";
   const approvedTools = Array.isArray(raw.approvedTools)
     ? [...new Set(raw.approvedTools.filter((tool): tool is PermissionToolName => typeof tool === "string" && (PERMISSION_TOOL_NAMES as readonly string[]).includes(tool)))]
     : [];
@@ -407,7 +476,7 @@ export function normalizeSessionRecord(raw: unknown): SessionRecord | undefined 
     thinkingLevel: isThinkingLevel(raw.thinkingLevel) ? raw.thinkingLevel : DEFAULT_THINKING_LEVEL,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
-    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]) : [],
+    messages: Array.isArray(raw.messages) ? (raw.messages as Message[]).map(normalizeMessageRecord) : [],
     usage: normalizeUsage(isRecord(raw.usage) ? (raw.usage as unknown as Usage) : undefined),
     contextTokens: typeof raw.contextTokens === "number" && Number.isFinite(raw.contextTokens) && raw.contextTokens > 0 ? Math.round(raw.contextTokens) : 0,
     compactions: Array.isArray(raw.compactions) ? (raw.compactions as CompactionRecord[]) : [],
@@ -433,6 +502,7 @@ export function normalizeSessionRecord(raw: unknown): SessionRecord | undefined 
       : [],
   };
   if (plan) record.plan = plan;
+  if (planHistory.length > 0) record.planHistory = planHistory;
   if (isRecord(raw.swarm)) record.swarm = raw.swarm as unknown as SwarmState;
   if (typeof raw.lastError === "string" && raw.lastError) record.lastError = raw.lastError;
   return record;

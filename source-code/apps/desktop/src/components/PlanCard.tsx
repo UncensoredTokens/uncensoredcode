@@ -1,32 +1,32 @@
 import { useState } from "react";
-import { ArrowRight, ChevronDown, CircleCheck, ClipboardList, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, ClipboardList, TriangleAlert } from "lucide-react";
 import type { Plan } from "@uncensoredcode/protocol";
 import { PlanTaskRow, collectPlanFiles, planProgress } from "./PlanParts";
 import { cx } from "./ui";
 
 export interface PlanCardProps {
   plan: Plan;
+  complete?: boolean;
   onOpenPlan: () => void;
   onOpenContext: () => void;
 }
 
-export function PlanCard({ plan, onOpenPlan, onOpenContext }: PlanCardProps) {
+export function PlanCard({ plan, complete = false, onOpenPlan, onOpenContext }: PlanCardProps) {
   const [risksOpen, setRisksOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const progress = planProgress(plan);
   const files = collectPlanFiles(plan);
-  const complete = progress.total > 0 && progress.done === progress.total;
   const current = progress.active ?? progress.next;
   const hasLongSummary = Boolean(plan.summary && plan.summary.trim().length > 180);
 
   return (
     <section className={cx("plan-card", complete && "is-complete")} aria-label="Current plan">
       <div className="plan-card-head">
-        <div className="plan-head-icon">{complete ? <CircleCheck size={17} aria-hidden="true" /> : <ClipboardList size={17} aria-hidden="true" />}</div>
+        <div className="plan-head-icon"><ClipboardList size={17} aria-hidden="true" /></div>
         <div className="plan-head-text">
           <div className="plan-kicker">
             <span>Plan</span>
-            <span className={cx("plan-status", complete ? "is-complete" : "is-active")}>{complete ? "Complete" : "In progress"}</span>
+            <span className={cx("plan-status", complete ? "is-complete" : "is-active")}>{complete ? "Completed" : "In progress"}</span>
           </div>
           <h3 className="plan-goal">{plan.goal}</h3>
         </div>

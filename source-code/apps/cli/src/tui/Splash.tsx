@@ -4,6 +4,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useTicker } from "./hooks.ts";
 import { grainBar, spinnerFrame } from "./mascot.ts";
 import { reducedMotion, theme } from "./theme.ts";
+import { Mascot } from "./components/Mascot.tsx";
 
 export const SPLASH_MIN_MS = 1900;
 export const SPLASH_REDUCED_MS = 500;
@@ -127,11 +128,7 @@ export function Splash({ ready, onDone, onCancel, minMs }: SplashProps) {
       >
         <box style={{ height: 1 }} />
         <box style={{ alignItems: "center", flexDirection: "column" }}>
-          {frame.map((line, index) => (
-            <text key={index} fg={index === 2 ? theme.goldBright : index === 1 || index === 3 ? theme.gold : theme.goldDim} wrapMode="none">
-              {line}
-            </text>
-          ))}
+          <Mascot mood={ready ? "success" : "thinking"} grain={progressValue} still={still} />
         </box>
         <box style={{ height: 1 }} />
         <text attributes={TextAttributes.BOLD} wrapMode="none">

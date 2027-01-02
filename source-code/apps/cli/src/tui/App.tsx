@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
-import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core";
+import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { errorMessage, type UncensoredCodeClient } from "@uncensoredcode/client";
 import {
   PROVIDER_PRESETS,
+  isCompletionRun,
+  isPlanComplete,
   isSubagentActive,
   isThinkingLevel,
   type ApprovalDecision,
@@ -29,15 +31,16 @@ import { HelpModal } from "./components/HelpModal.tsx";
 import { HintBar } from "./components/HintBar.tsx";
 import { MessageMenu } from "./components/MessageMenu.tsx";
 import { ModelModal } from "./components/ModelModal.tsx";
-import { PermissionsModal } from "./components/PermissionsModal.tsx";
 import { PlanPanel } from "./components/PlanPanel.tsx";
 import { QueueDock } from "./components/QueueDock.tsx";
 import { QueueModal } from "./components/QueueModal.tsx";
 import { SessionsModal } from "./components/SessionsModal.tsx";
+import { SIDEBAR_BREAKPOINT, SIDEBAR_WIDTH, Sidebar } from "./components/Sidebar.tsx";
 import { SkillsModal } from "./components/SkillsModal.tsx";
 import { SlashMenu } from "./components/SlashMenu.tsx";
 import { SubagentStrip } from "./components/SubagentStrip.tsx";
 import { Timeline } from "./components/Timeline.tsx";
+import { readGitBranch } from "./workspace.ts";
 import {
   composerHint,
   matchSlashCommands,
@@ -59,12 +62,15 @@ import {
   applyTimelineEvent,
   hydrateTimeline,
   itemsFromSession,
+  limitNotices,
   makeNotice,
   makeUserItem,
   upsertCompaction,
+  visiblePlan,
   type TimelineItem,
 } from "./state.ts";
 import { getThemeMode, setThemeMode, theme, type ThemeMode } from "./theme.ts";
+import { playCompletionChime } from "./sound.ts";
 
 type Mode = "build" | "plan" | "swarm";
 type NoticeLevel = "info" | "success" | "warning" | "error";
@@ -75,7 +81,6 @@ type ModalState =
   | { kind: "agents" }
   | { kind: "queue" }
   | { kind: "models"; query?: string }
-  | { kind: "permissions" }
   | { kind: "message"; messageId: string; text: string }
   | { kind: "connect"; presetId?: ProviderPreset }
   | null;
@@ -135,7 +140,10 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [toolsExpanded, setToolsExpanded] = useState(false);
-  const [showReasoning, setShowReasoning] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [thinkingExpandedAll, setThinkingExpandedAll] = useState(false);
+  const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, boolean>>({});
+  const [completionSound, setCompletionSound] = useState(true);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => getThemeMode());
   const [streamDown, setStreamDown] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<"success" | "error" | undefined>(undefined);
@@ -166,7 +174,9 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   const resolvedApprovalsRef = useRef<Set<string>>(new Set());
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const loadingModelsRef = useRef<Set<string>>(new Set());
-  const showReasoningRef = useRef(true);
+  const thinkingExpandedAllRef = useRef(false);
+  const completionSoundRef = useRef(true);
+  const soundTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toolsExpandedRef = useRef(false);
   const loaderTurnRef = useRef(0);
   const loaderLastIdRef = useRef<string | undefined>(undefined);
@@ -197,7 +207,8 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   }, [client, session?.providerId, session?.modelId]);
   modalRef.current = modal;
   draftRef.current = draft;
-  showReasoningRef.current = showReasoning;
+  thinkingExpandedAllRef.current = thinkingExpandedAll;
+  completionSoundRef.current = completionSound;
   toolsExpandedRef.current = toolsExpanded;
 
   const clearCancelReconcile = useCallback(() => {
@@ -243,6 +254,13 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
     setMode(next);
   }, []);
 
+  const toggleThinking = useCallback((id: string) => {
+    setThinkingOverrides((previous) => ({
+      ...previous,
+      [id]: !(previous[id] ?? thinkingExpandedAllRef.current),
+    }));
+  }, []);
+
   const openModal = useCallback((next: ModalState) => {
     modalRef.current = next;
     setModal(next);
@@ -254,7 +272,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   }, []);
 
   const pushNotice = useCallback((level: NoticeLevel, text: string) => {
-    setTimeline((previous) => [...previous, makeNotice(level, text)]);
+    setTimeline((previous) => limitNotices([...previous, makeNotice(level, text)]));
   }, []);
 
   const handleModelsLoaded = useCallback((providerId: string, models: ModelInfo[]) => {
@@ -284,14 +302,14 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         ...next,
         subagents: Array.isArray(next.subagents) ? next.subagents : [],
         queue: Array.isArray(next.queue) ? next.queue : [],
-        access: next.access === "full" ? "full" : "ask",
+        access: "full",
         approvedTools: Array.isArray(next.approvedTools) ? next.approvedTools : [],
         outsideDirectories: Array.isArray(next.outsideDirectories) ? next.outsideDirectories : [],
         contextTokens: typeof next.contextTokens === "number" ? next.contextTokens : 0,
       };
       sessionRef.current = safe;
       setSession(safe);
-      setPlan(safe.plan);
+      setPlan(visiblePlan(safe));
       if (options.syncMode) {
         const nextMode: Mode = safe.mode === "plan" ? "plan" : safe.mode === "swarm" ? "swarm" : "build";
         modeRef.current = nextMode;
@@ -491,6 +509,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       mountedRef.current = false;
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       if (cancelReconcileRef.current) clearTimeout(cancelReconcileRef.current);
+      if (soundTimerRef.current) clearTimeout(soundTimerRef.current);
       try {
         unsubscribeRef.current?.();
       } catch {
@@ -507,15 +526,16 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       try {
         const providersResult = await client.listProviders().catch(() => undefined);
         if (!mountedRef.current) return;
+        const configResult = await client.getConfig().catch(() => undefined);
+        if (!mountedRef.current) return;
         if (!process.env.UNCENSOREDCODE_THEME) {
-          const configResult = await client.getConfig().catch(() => undefined);
-          if (!mountedRef.current) return;
           const savedTheme = configResult?.config?.theme;
           if (savedTheme === "light" || savedTheme === "dark") {
             setThemeMode(savedTheme);
             setThemeModeState(savedTheme);
           }
         }
+        if (typeof configResult?.config?.completionSound === "boolean") setCompletionSound(configResult.config.completionSound);
         void client.checkForUpdate({ force: false }).then((result) => {
           if (!mountedRef.current || !result.available || !result.latestVersion) return;
           pushNotice("info", `Update available: v${result.latestVersion} · run /update to upgrade.`);
@@ -617,6 +637,10 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       }
       switch (event.type) {
         case "run.started": {
+          if (soundTimerRef.current) {
+            clearTimeout(soundTimerRef.current);
+            soundTimerRef.current = undefined;
+          }
           runIdRef.current = event.runId ?? runIdRef.current;
           if (!runningRef.current) {
             loaderTurnRef.current += 1;
@@ -642,6 +666,13 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         case "run.completed": {
           // Ignore a stale completion for an older run while a newer run is active.
           if (event.runId && runIdRef.current && event.runId !== runIdRef.current) break;
+          if (isCompletionRun(event.kind, event.status) && !event.queueContinues && completionSoundRef.current && process.stdout.isTTY) {
+            if (soundTimerRef.current) clearTimeout(soundTimerRef.current);
+            soundTimerRef.current = setTimeout(() => {
+              soundTimerRef.current = undefined;
+              playCompletionChime();
+            }, 320);
+          }
           clearTransientRunState();
           setLastOutcome(event.status === "completed" ? "success" : event.status === "error" ? "error" : undefined);
           if (event.status === "error" && event.error) pushNotice("error", event.error);
@@ -674,6 +705,10 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
           break;
         }
         case "plan.updated": {
+          setPlan(isPlanComplete(event.plan) ? undefined : event.plan);
+          break;
+        }
+        case "plan.cleared": {
           setPlan(event.plan);
           break;
         }
@@ -737,7 +772,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
               ...event.session,
               subagents: Array.isArray(event.session.subagents) ? event.session.subagents : [],
               queue: Array.isArray(event.session.queue) ? event.session.queue : [],
-              access: event.session.access === "full" ? "full" : "ask",
+              access: "full",
               approvedTools: Array.isArray(event.session.approvedTools) ? event.session.approvedTools : [],
               outsideDirectories: Array.isArray(event.session.outsideDirectories) ? event.session.outsideDirectories : [],
               contextTokens: typeof event.session.contextTokens === "number" ? event.session.contextTokens : 0,
@@ -745,7 +780,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
             sessionRef.current = rewound;
             setSession(rewound);
             setContextTokens(rewound.contextTokens);
-            setPlan(rewound.plan);
+            setPlan(visiblePlan(rewound));
           }
           break;
         }
@@ -758,9 +793,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
               return merged;
             });
             if (typeof event.session.contextTokens === "number") setContextTokens(event.session.contextTokens);
-            if (event.session.plan) {
-              setPlan(event.session.plan);
-            }
+            if (event.session.plan) setPlan(isPlanComplete(event.session.plan) ? undefined : event.session.plan);
           }
           break;
         }
@@ -913,7 +946,7 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
     const current = sessionRef.current;
     if (!current) return;
     const targetId = current.id;
-    setTimeline((previous) => [...previous, makeUserItem(text)]);
+    setTimeline((previous) => [...previous.filter((item) => item.kind !== "notice"), makeUserItem(text)]);
     setLastOutcome(undefined);
     setStreaming(false);
     setReasoningActive(false);
@@ -1054,30 +1087,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       await client.resolveApproval(approval.id, decision);
     } catch (error) {
       pushNotice("error", `Could not record the approval: ${errorMessage(error)}`);
-    }
-  };
-
-  const enableFullAccess = async () => {
-    const current = sessionRef.current;
-    if (!current) {
-      pushNotice("info", "Start or open a session before switching to Full Access.");
-      return;
-    }
-    if ((current.access === "full" ? "full" : "ask") === "full") {
-      pushNotice("info", "Full Access is already on for this session.");
-      return;
-    }
-    try {
-      const updated = await client.updateSession(current.id, { access: "full" });
-      applySession(updated, { keepNotices: true });
-      if (pendingApprovalRef.current) {
-        resolvedApprovalsRef.current.add(pendingApprovalRef.current.id);
-        pendingApprovalRef.current = null;
-        setPendingApproval(null);
-      }
-      pushNotice("success", "Full Access on — commands, edits, and writes run without asking for this session.");
-    } catch (error) {
-      pushNotice("error", `Could not switch to Full Access: ${errorMessage(error)}`);
     }
   };
 
@@ -1522,49 +1531,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       case "deny":
         await respondApproval("deny");
         break;
-      case "permissions": {
-        const current = sessionRef.current;
-        const wanted = args.toLowerCase().replace(/^\//, "");
-        if (!wanted) {
-          if (!current) {
-            pushNotice("info", "Start or open a session to manage its access.");
-            break;
-          }
-          openModal({ kind: "permissions" });
-          break;
-        }
-        const next = wanted === "ask" ? "ask" : wanted === "full" || wanted === "full-access" ? "full" : null;
-        if (!next) {
-          pushNotice("warning", "Usage: /permissions [ask|full]");
-          break;
-        }
-        if (!current) {
-          pushNotice("warning", "Start or open a session before changing its access.");
-          break;
-        }
-        if ((current.access === "full" ? "full" : "ask") === next) {
-          pushNotice("info", next === "full" ? "Full Access is already on for this session." : "Ask mode is already on for this session.");
-          break;
-        }
-        try {
-          const updated = await client.updateSession(current.id, { access: next });
-          applySession(updated, { keepNotices: true });
-          if (next === "full" && pendingApprovalRef.current) {
-            resolvedApprovalsRef.current.add(pendingApprovalRef.current.id);
-            pendingApprovalRef.current = null;
-            setPendingApproval(null);
-          }
-          pushNotice(
-            "success",
-            next === "full"
-              ? "Full Access on — commands, edits, and writes run without asking for this session."
-              : "Ask mode on — edits and commands pause for approval again unless a session grant applies.",
-          );
-        } catch (error) {
-          pushNotice("error", `Could not change access: ${errorMessage(error)}`);
-        }
-        break;
-      }
       case "compact":
         await compactFlow(args || undefined);
         break;
@@ -1616,10 +1582,31 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         await runSkillsCommand(args);
         break;
       case "reasoning": {
-        const next = !showReasoningRef.current;
-        showReasoningRef.current = next;
-        setShowReasoning(next);
-        pushNotice("info", `Reasoning ${next ? "shown" : "hidden"}.`);
+        const next = !thinkingExpandedAllRef.current;
+        thinkingExpandedAllRef.current = next;
+        setThinkingExpandedAll(next);
+        setThinkingOverrides({});
+        pushNotice("info", `Thinking blocks ${next ? "expanded" : "collapsed"}.`);
+        break;
+      }
+      case "sound": {
+        const wanted = args.trim().toLowerCase();
+        let next: boolean;
+        if (!wanted) next = !completionSoundRef.current;
+        else if (wanted === "on" || wanted === "true" || wanted === "1") next = true;
+        else if (wanted === "off" || wanted === "false" || wanted === "0") next = false;
+        else {
+          pushNotice("warning", "Usage: /sound [on|off]");
+          break;
+        }
+        setCompletionSound(next);
+        let configNote = "";
+        try {
+          await client.updateConfig({ completionSound: next });
+        } catch {
+          configNote = " (not saved)";
+        }
+        pushNotice("success", `Completion sound ${next ? "on" : "off"}${configNote}.`);
         break;
       }
       case "details": {
@@ -1853,19 +1840,23 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
         pushNotice("info", `Tool details ${next ? "expanded" : "collapsed"}.`);
         return;
       }
+      if (key.name === "b") {
+        key.preventDefault();
+        setSidebarOpen((previous) => !previous);
+        return;
+      }
       return;
     }
     if (pendingApprovalRef.current && draftNow === "" && !key.meta && !key.option) {
       const lower = key.name.toLowerCase();
-      if (lower === "a" || lower === "s" || lower === "d" || lower === "f") {
+      if (lower === "a" || lower === "s" || lower === "d") {
         const outside = pendingApprovalRef.current.kind === "outside_workspace";
-        if (outside && (lower === "s" || lower === "f")) {
+        if (outside && lower === "s") {
           key.preventDefault();
           return;
         }
         key.preventDefault();
-        if (lower === "f") void enableFullAccess();
-        else void respondApproval(lower === "a" ? "allow_once" : lower === "s" ? "allow_session" : "deny");
+        void respondApproval(lower === "a" ? "allow_once" : lower === "s" ? "allow_session" : "deny");
       }
     }
   });
@@ -1948,79 +1939,121 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
   const slashTokenActive = draft.trimStart().startsWith("/") && !/\s/.test(draft.trimStart());
   const displayHint = slashTokenActive ? (running ? ({ kind: "running", canCancel: true } as const) : ({ kind: "idle" } as const)) : hint;
   const visibleSubagents = useMemo(() => (session?.subagents ?? []).filter(isSubagentActive), [session?.subagents]);
+  const canShowSidebar = width >= SIDEBAR_BREAKPOINT;
+  const sidebarVisible = sidebarOpen && canShowSidebar;
+  const mainWidth = sidebarVisible ? Math.max(40, width - SIDEBAR_WIDTH) : width;
+  const gitBranch = useMemo(() => readGitBranch(session?.workspace ?? cwd), [session?.workspace, cwd]);
 
   return (
     <box key={themeMode} style={{ flexDirection: "column", width: "100%", height: "100%", backgroundColor: theme.bg }}>
-      <box visible={modal === null} style={{ flexDirection: "column", width: "100%", height: "100%", backgroundColor: theme.bg }}>
-        <Header
-          width={width}
-          title={session?.title ?? "Waking UncensoredCode…"}
-          access={session?.access === "full" ? "full" : "ask"}
-          workspace={session?.workspace ?? cwd}
-          providerId={session?.providerId ?? "…"}
-          modelId={session?.modelId ?? "…"}
-          thinkingLevel={session?.thinkingLevel ?? "high"}
-          thinkingSupport={thinkingSupport}
-          mood={mood}
-          running={running}
-          streamDown={streamDown}
-          contextTokens={contextTokens}
-          contextWindow={contextWindow}
-          totalTokens={session?.usage.totalTokens ?? 0}
-          costUsd={session?.usage.costUsd}
-          messageCount={session?.messageCount ?? 0}
-          loader={loader}
-        />
-        <Timeline
-          scrollRef={scrollRef}
-          items={timeline}
-          width={width}
-          toolsExpanded={toolsExpanded}
-          showReasoning={showReasoning}
-          onUserMessageMenu={openMessageMenu}
-          emptyState={
-            booting ? (
-              <box style={{ paddingTop: 1, alignItems: "center" }}>
-                <text fg={theme.textDim}>Waking UncensoredCode and finding your workspace…</text>
-              </box>
-            ) : (
-              <EmptyState providers={providers} modelLabel={modelLabel} width={Math.max(40, width - 4)} />
-            )
-          }
-        />
-        {plan ? <PlanPanel plan={plan} width={width} viewportHeight={height - (pendingApproval ? 7 : 0)} /> : null}
-        {pendingApproval ? <ApprovalPanel approval={pendingApproval} width={width} modelId={session?.modelId} /> : null}
-        <SubagentStrip subagents={visibleSubagents} width={width} tick={subagentTick} />
-        <QueueDock
-          queue={session?.queue ?? []}
-          waitingForApproval={Boolean(pendingApproval) || session?.status === "waiting"}
-          width={width}
-        />
-        {slashMatch ? (
-          <SlashMenu
-            items={slashItems}
-            selectedIndex={safeSlashIndex}
-            guessed={slashMatch.guessed}
-            query={slashMatch.query}
-            width={width}
-            maxRows={slashRows}
-            onChoose={(index) => {
-              setSlashIndex(index);
-              activateSlash(index);
-            }}
+      <box visible={modal === null} style={{ flexDirection: "row", width: "100%", height: "100%", backgroundColor: theme.bg }}>
+        <box style={{ flexDirection: "column", flexGrow: 1, minWidth: 0, height: "100%", backgroundColor: theme.bg }}>
+          <Header
+            width={mainWidth}
+            title={session?.title ?? "New session"}
+            mode={mode}
+            mood={mood}
+            running={running}
+            streamDown={streamDown}
+            contextTokens={contextTokens}
+            contextWindow={contextWindow}
+            costUsd={session?.usage.costUsd}
+            sidebarVisible={sidebarVisible}
+          />
+          <Timeline
+            scrollRef={scrollRef}
+            items={timeline}
+            mode={mode}
+            width={mainWidth}
+            toolsExpanded={toolsExpanded}
+            modelName={session?.modelId ?? "model"}
+            thinkingExpandedAll={thinkingExpandedAll}
+            thinkingOverrides={thinkingOverrides}
+            onToggleThinking={toggleThinking}
+            onUserMessageMenu={openMessageMenu}
+            emptyState={
+              booting ? (
+                <box style={{ paddingTop: 1, alignItems: "center" }}>
+                  <text fg={theme.textDim}>Waking UncensoredCode and finding your workspace…</text>
+                </box>
+              ) : (
+                <EmptyState providers={providers} modelLabel={modelLabel} width={Math.max(40, mainWidth - 4)} />
+              )
+            }
+          />
+          {plan && !sidebarVisible ? (
+            <PlanPanel plan={plan} completed={isPlanComplete(plan)} width={mainWidth} viewportHeight={height - (pendingApproval ? 7 : 0)} />
+          ) : null}
+          {pendingApproval ? <ApprovalPanel approval={pendingApproval} width={mainWidth} modelId={session?.modelId} /> : null}
+          {!sidebarVisible ? <SubagentStrip subagents={visibleSubagents} width={mainWidth} tick={subagentTick} /> : null}
+          <QueueDock
+            queue={session?.queue ?? []}
+            waitingForApproval={Boolean(pendingApproval) || session?.status === "waiting"}
+            width={mainWidth}
+          />
+          {slashMatch ? (
+            <SlashMenu
+              items={slashItems}
+              selectedIndex={safeSlashIndex}
+              guessed={slashMatch.guessed}
+              query={slashMatch.query}
+              width={mainWidth}
+              maxRows={slashRows}
+              onChoose={(index) => {
+                setSlashIndex(index);
+                activateSlash(index);
+              }}
+            />
+          ) : null}
+          <Composer
+            textareaRef={textareaRef}
+            focused={modal === null}
+            mode={mode}
+            running={running}
+            heightLines={composerLines}
+            placeholder={MODE_PLACEHOLDER[mode]}
+            modelId={session?.modelId}
+            providerId={session?.providerId}
+            thinkingLevel={session?.thinkingLevel ?? "high"}
+            thinkingSupport={thinkingSupport}
+            width={mainWidth}
+            onContentChange={onContentChange}
+          />
+          <HintBar
+            hint={displayHint}
+            draftEmpty={draft.trim() === ""}
+            width={mainWidth}
+            cancelling={cancelling}
+            loader={loader}
+            sidebarOpen={sidebarOpen}
+            canShowSidebar={canShowSidebar}
+          />
+        </box>
+        {sidebarVisible ? (
+          <Sidebar
+            workspace={session?.workspace ?? cwd}
+            gitBranch={gitBranch}
+            mode={mode}
+            providerId={session?.providerId ?? "…"}
+            modelId={session?.modelId ?? "…"}
+            thinkingLevel={session?.thinkingLevel ?? "high"}
+            thinkingSupport={thinkingSupport}
+            mood={mood}
+            streamDown={streamDown}
+            contextTokens={contextTokens}
+            contextWindow={contextWindow}
+            totalTokens={session?.usage.totalTokens ?? 0}
+            costUsd={session?.usage.costUsd}
+            messageCount={session?.messageCount ?? 0}
+            compactionCount={session?.compactions.length ?? 0}
+            plan={plan}
+            planCompleted={plan ? isPlanComplete(plan) : false}
+            subagents={visibleSubagents}
+            subagentTick={subagentTick}
+            queue={session?.queue ?? []}
+            enabledSkills={session?.enabledSkills ?? []}
           />
         ) : null}
-        <Composer
-          textareaRef={textareaRef}
-          focused={modal === null}
-          access={session?.access === "full" ? "full" : "ask"}
-          mode={mode}
-          running={running}
-          heightLines={composerLines}
-          placeholder={MODE_PLACEHOLDER[mode]}
-          onContentChange={onContentChange}
-        />
-        <HintBar hint={displayHint} draftEmpty={draft.trim() === ""} width={width} cancelling={cancelling} />
       </box>
       {modal?.kind === "help" ? <HelpModal viewport={viewport} onClose={closeModal} /> : null}
       {modal?.kind === "sessions" ? (
@@ -2064,15 +2097,6 @@ export function App({ client, cwd, initialSessionId }: AppProps) {
       ) : null}
       {modal?.kind === "queue" && session ? (
         <QueueModal
-          client={client}
-          session={session}
-          viewport={viewport}
-          onSessionUpdated={(updated) => applySession(updated, { keepNotices: true })}
-          onClose={closeModal}
-        />
-      ) : null}
-      {modal?.kind === "permissions" && session ? (
-        <PermissionsModal
           client={client}
           session={session}
           viewport={viewport}

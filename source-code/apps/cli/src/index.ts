@@ -30,9 +30,8 @@ TUI (uncensoredcode / uncensoredcode tui):
   --server <url>      Daemon base URL (overrides UNCENSOREDCODE_URL)
 
   Inside the TUI: /connect [preset] · /model [search] · /plan · /swarm <goal>
-  /allow, /allow-session (this session), /deny · tool permission approvals
-  /permissions [ask|full] opens session Access · /permissions full runs without asking.
-  A allow once · S allow for this session · D deny · F full access · esc cancels a run · ctrl+c leaves.
+  /sound [on|off] · completion chime · /reasoning · expand or collapse thinking
+  Sessions run with full access; esc cancels a run · ctrl+c leaves.
 
 Run (uncensoredcode run --help for every option):
   --cwd <path> · --session <id|last> · --continue · --new
@@ -65,7 +64,7 @@ Options:
 Key shortcuts:
   enter send · shift+enter newline · tab complete /command · pgup/pgdn scroll
   esc cancel run · ctrl+c quit · ctrl+t expand tool details
-  A / S / D answer tool approvals when the composer is empty
+  click a thinking header or use /reasoning to expand its full reasoning
 `;
 
 async function tuiCommand(argv: string[]): Promise<number> {

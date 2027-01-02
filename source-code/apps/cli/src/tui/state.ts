@@ -3,11 +3,13 @@ import type {
   Message,
   MessageInterruption,
   Plan,
+  RunStats,
   Session,
   UncensoredCodeEvent,
   SwarmState,
   Usage,
 } from "@uncensoredcode/protocol";
+import { derivePlanActivity, isPlanComplete } from "@uncensoredcode/protocol";
 
 export type TimelineItem =
   | { kind: "user"; id: string; text: string; createdAt: string; optimistic?: boolean }
@@ -21,6 +23,7 @@ export type TimelineItem =
       model?: string;
       provider?: string;
       usage?: Usage;
+      runStats?: RunStats;
       createdAt: string;
     }
   | {
@@ -44,7 +47,19 @@ export type TimelineItem =
     }
   | { kind: "swarm"; id: string; swarm: SwarmState; createdAt: string }
   | { kind: "compaction"; id: string; record: CompactionRecord; createdAt: string }
-  | { kind: "plan"; id: string; plan: Plan; createdAt: string };
+  | { kind: "plan"; id: string; plan: Plan; createdAt: string }
+  | {
+      kind: "task_done";
+      id: string;
+      taskId: string;
+      taskIndex: number;
+      totalTasks: number;
+      title: string;
+      notes?: string;
+      files?: string[];
+      createdAt: string;
+    }
+  | { kind: "plan_complete"; id: string; plan: Plan; createdAt: string };
 
 export function itemsFromSession(session: Session): TimelineItem[] {
   const items: TimelineItem[] = [];
@@ -53,7 +68,8 @@ export function itemsFromSession(session: Session): TimelineItem[] {
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
     if (message.role === "user") {
-      items.push({ kind: "user", id: message.id, text: message.content, createdAt: message.createdAt });
+      const text = message.content.trim().length > 0 ? message.content : message.images?.length ? "[image attached]" : "";
+      items.push({ kind: "user", id: message.id, text, createdAt: message.createdAt });
       continue;
     }
     if (message.role === "assistant") {
@@ -67,6 +83,7 @@ export function itemsFromSession(session: Session): TimelineItem[] {
         model: message.model,
         provider: message.providerMeta?.provider,
         usage: message.usage,
+        runStats: message.runStats,
         createdAt: message.createdAt,
       });
       (message.toolCalls ?? []).forEach((call, callIndex) => {
@@ -89,7 +106,7 @@ export function itemsFromSession(session: Session): TimelineItem[] {
           args: call.arguments,
           status: result ? (result.interrupted === "cancelled" ? "cancelled" : result.isError ? "error" : "done") : "cancelled",
           result: result?.content,
-          createdAt: message.createdAt,
+          createdAt: result?.createdAt ?? message.createdAt,
         });
       });
       continue;
@@ -113,8 +130,27 @@ export function itemsFromSession(session: Session): TimelineItem[] {
   if (session.swarm) {
     items.push({ kind: "swarm", id: `swarm:${session.swarm.id}`, swarm: session.swarm, createdAt: session.swarm.startedAt });
   }
-  if (session.plan) {
+  if (session.plan && !isPlanComplete(session.plan)) {
     items.push({ kind: "plan", id: `plan:${session.plan.id}`, plan: session.plan, createdAt: session.plan.createdAt });
+  }
+  const history = Array.isArray(session.planHistory) ? session.planHistory : [];
+  const plans = session.plan ? [session.plan, ...history] : history;
+  for (const entry of derivePlanActivity(messages, plans)) {
+    if (entry.kind === "plan_complete") {
+      items.push({ kind: "plan_complete", id: entry.id, plan: entry.plan, createdAt: entry.createdAt });
+    } else {
+      items.push({
+        kind: "task_done",
+        id: entry.id,
+        taskId: entry.taskId,
+        taskIndex: entry.taskIndex,
+        totalTasks: entry.totalTasks,
+        title: entry.title,
+        ...(entry.notes ? { notes: entry.notes } : {}),
+        ...(entry.files ? { files: entry.files } : {}),
+        createdAt: entry.createdAt,
+      });
+    }
   }
   return items
     .map((item, index) => ({ item, index }))
@@ -127,13 +163,77 @@ export function itemsFromSession(session: Session): TimelineItem[] {
     .map((entry) => entry.item);
 }
 
+const MAX_NOTICES = 3;
+
+function itemTimestamp(item: TimelineItem): number {
+  const value = Date.parse(item.createdAt);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function sortTimeline(items: TimelineItem[]): TimelineItem[] {
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      const diff = itemTimestamp(left.item) - itemTimestamp(right.item);
+      return diff !== 0 ? diff : left.index - right.index;
+    })
+    .map((entry) => entry.item);
+}
+
+export function limitNotices(items: TimelineItem[], max = MAX_NOTICES): TimelineItem[] {
+  const notices = items.filter((item) => item.kind === "notice");
+  if (notices.length <= max) return items;
+  const drop = new Set(notices.slice(0, notices.length - max).map((item) => item.id));
+  return items.filter((item) => !drop.has(item.id));
+}
+
+function latestTimestamp(items: TimelineItem[]): number {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    const stamp = itemTimestamp(item);
+    if (stamp > latest) latest = stamp;
+  }
+  return latest;
+}
+
+function recentNotices(items: TimelineItem[], minStamp: number): TimelineItem[] {
+  return items.filter((item) => {
+    if (item.kind !== "notice") return false;
+    const stamp = Date.parse(item.createdAt);
+    return Number.isFinite(stamp) && stamp >= minStamp;
+  });
+}
+
 export function hydrateTimeline(existing: TimelineItem[], session: Session): TimelineItem[] {
   const persisted = itemsFromSession(session);
-  const notices = existing.filter((item) => item.kind === "notice");
-  const hasLiveContent = existing.some((item) => item.kind !== "notice");
-  if (persisted.length === 0 && hasLiveContent) return existing;
-  if (notices.length === 0) return persisted;
-  return [...persisted, ...notices];
+  if (persisted.length === 0) return limitNotices(existing);
+  const persistedIds = new Set(persisted.map((item) => item.id));
+  const persistedToolStamps = new Map<string, number>();
+  for (const item of persisted) {
+    if (item.kind !== "tool") continue;
+    const stamp = itemTimestamp(item);
+    const current = persistedToolStamps.get(item.toolCallId);
+    if (current === undefined || stamp > current) persistedToolStamps.set(item.toolCallId, stamp);
+  }
+  const live = existing.filter((item) => {
+    if (item.kind === "notice" || persistedIds.has(item.id)) return false;
+    if (item.kind === "user") {
+      const local = Boolean(item.optimistic) || item.id.startsWith("local-user-");
+      if (!local) return false;
+      const stamp = itemTimestamp(item);
+      return !persisted.some((entry) => entry.kind === "user" && entry.text === item.text && itemTimestamp(entry) >= stamp);
+    }
+    if (item.kind === "tool") {
+      const persistedStamp = persistedToolStamps.get(item.toolCallId);
+      if (persistedStamp === undefined) return true;
+      if (item.status !== "running") return false;
+      return persistedStamp < itemTimestamp(item);
+    }
+    return true;
+  });
+  const notices = recentNotices(existing, latestTimestamp(persisted));
+  if (live.length === 0 && notices.length === 0) return persisted;
+  return limitNotices(sortTimeline([...persisted, ...live, ...notices]));
 }
 
 function upsertNotice(
@@ -194,19 +294,25 @@ export function upsertCompaction(items: TimelineItem[], record: CompactionRecord
 export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeEvent, nowIso = new Date().toISOString()): TimelineItem[] {
   switch (event.type) {
     case "session.rewound": {
-      const notices = items.filter((item) => item.kind === "notice");
       const persisted = itemsFromSession(event.session);
-      return notices.length > 0 ? [...persisted, ...notices] : persisted;
+      const notices = recentNotices(items, latestTimestamp(persisted));
+      return notices.length > 0 ? limitNotices(sortTimeline([...persisted, ...notices])) : persisted;
     }
     case "run.started": {
       let changed = false;
-      const next = items.map((item) => {
+      const next: TimelineItem[] = [];
+      for (const item of items) {
+        if (item.kind === "notice") {
+          changed = true;
+          continue;
+        }
         if (item.kind === "user" && item.optimistic) {
           changed = true;
-          return { ...item, optimistic: false };
+          next.push({ ...item, optimistic: false });
+          continue;
         }
-        return item;
-      });
+        next.push(item);
+      }
       return changed ? next : items;
     }
     case "message.started": {
@@ -290,6 +396,7 @@ export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeE
               model: message.model,
               provider: message.providerMeta?.provider,
               usage: message.usage,
+              runStats: message.runStats,
               createdAt: message.createdAt || event.ts || nowIso,
             },
           ];
@@ -306,6 +413,7 @@ export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeE
           model: message.model ?? current.model,
           provider: message.providerMeta?.provider ?? current.provider,
           usage: message.usage ?? current.usage,
+          runStats: message.runStats ?? current.runStats,
         };
         return next;
       }
@@ -439,16 +547,37 @@ export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeE
       ];
     }
     case "notice": {
-      return upsertNotice(items, `notice:${event.id}`, event.level, event.message, event.ts || nowIso);
+      return limitNotices(upsertNotice(items, `notice:${event.id}`, event.level, event.message, event.ts || nowIso));
     }
     case "error": {
       const text = event.code ? `${event.message} (${event.code})` : event.message;
-      return upsertNotice(items, `notice:${event.id}`, "error", text, event.ts || nowIso);
+      return limitNotices(upsertNotice(items, `notice:${event.id}`, "error", text, event.ts || nowIso));
     }
     case "compaction.completed": {
       return upsertCompaction(items, event.compaction);
     }
+    case "plan.cleared": {
+      const rest = items.filter((item) => item.kind !== "plan" && !(item.kind === "plan_complete" && item.plan.id === event.plan.id));
+      const entry: TimelineItem = {
+        kind: "plan_complete",
+        id: `plan-complete:${event.plan.id}`,
+        plan: event.plan,
+        createdAt: event.ts || nowIso,
+      };
+      return sortTimeline([...rest, entry]);
+    }
+    case "run.completed": {
+      if (!event.messageId || !event.stats) return items;
+      const index = items.findIndex((item) => item.kind === "assistant" && item.id === event.messageId);
+      if (index === -1) return items;
+      const current = items[index];
+      if (current.kind !== "assistant") return items;
+      const next = [...items];
+      next[index] = { ...current, runStats: event.stats };
+      return next;
+    }
     case "plan.updated": {
+      if (isPlanComplete(event.plan)) return items.filter((item) => item.kind !== "plan");
       const id = `plan:${event.plan.id}`;
       const index = items.findIndex((item) => item.id === id);
       const entry: TimelineItem = { kind: "plan", id, plan: event.plan, createdAt: event.plan.createdAt || event.ts || nowIso };
@@ -485,6 +614,12 @@ export function applyTimelineEvent(items: TimelineItem[], event: UncensoredCodeE
     default:
       return items;
   }
+}
+
+export function visiblePlan(session: Session): Plan | undefined {
+  if (session.plan && !isPlanComplete(session.plan)) return session.plan;
+  const history = Array.isArray(session.planHistory) ? session.planHistory : [];
+  return history.length > 0 ? history[history.length - 1] : undefined;
 }
 
 export function activeToolCount(items: TimelineItem[]): number {

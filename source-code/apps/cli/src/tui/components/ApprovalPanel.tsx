@@ -64,7 +64,7 @@ export function ApprovalPanel({ approval, width, modelId }: { approval: Approval
             [D]
           </span>
           <span fg={theme.textDim}> deny </span>
-          <span fg={theme.textFaint}>{truncate("  (gives this session full access to the folder; revoke in /permissions)", Math.max(10, inner - 40))}</span>
+          <span fg={theme.textFaint}>{truncate("  (gives this session access to the folder)", Math.max(10, inner - 40))}</span>
         </text>
       </box>
     );
@@ -113,13 +113,7 @@ export function ApprovalPanel({ approval, width, modelId }: { approval: Approval
           [D]
         </span>
         <span fg={theme.textDim}> deny </span>
-        <span fg={theme.textFaint}>·</span>
-        <span fg={theme.text} attributes={TextAttributes.BOLD}>
-          {" "}
-          [F]
-        </span>
-        <span fg={theme.textDim}> full access </span>
-        <span fg={theme.textFaint}>{truncate("  (empty composer; /allow /allow-session /deny /permissions)", Math.max(10, inner - 92))}</span>
+        <span fg={theme.textFaint}>{truncate("  (empty composer; /allow /allow-session /deny)", Math.max(10, inner - 60))}</span>
       </text>
     </box>
   );

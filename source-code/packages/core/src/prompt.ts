@@ -90,7 +90,7 @@ export function buildSubagentSystemPrompt(input: {
         ? "research (read-only: read, glob, grep, web_search, web_fetch)"
         : input.access === "verify"
           ? "verify (read-only file tools and bash for checks: read, glob, grep, bash, web_search, web_fetch)"
-          : "workspace (read/write/edit/glob/grep/bash/web_search/web_fetch under the session's normal permissions)"
+          : "workspace (read/write/edit/glob/grep/bash/web_search/web_fetch with full access; background jobs are unavailable)"
     }`,
   );
   if (input.mode === "plan") lines.push("This session is in plan mode: do not modify files.");

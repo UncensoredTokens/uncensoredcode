@@ -96,6 +96,7 @@ export interface UpdateConfigInput {
   defaultProviderId?: string;
   defaultModelId?: string;
   theme?: "light" | "dark";
+  completionSound?: boolean;
   permissions?: Partial<{
     read: "allow" | "ask" | "deny";
     glob: "allow" | "ask" | "deny";

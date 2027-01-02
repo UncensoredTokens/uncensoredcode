@@ -1,6 +1,7 @@
 import { zstdCompressSync } from "node:zlib";
 import {
   UNCENSOREDCODE_VERSION,
+  messageImageDataUrl,
   type ModelInfo,
   type ModelListResult,
   type ProviderConfig,
@@ -138,6 +139,13 @@ export function buildChatGptRequestBody(request: ChatRequest): Record<string, un
       for (const call of message.toolCalls ?? []) {
         input.push({ type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments });
       }
+      continue;
+    }
+    if (message.images && message.images.length > 0) {
+      const content: Record<string, unknown>[] = [];
+      if ((message.content ?? "").trim()) content.push({ type: "input_text", text: message.content });
+      for (const image of message.images) content.push({ type: "input_image", image_url: messageImageDataUrl(image) });
+      input.push({ role: "user", content });
       continue;
     }
     input.push({ role: "user", content: message.content ?? "" });

@@ -7,6 +7,7 @@ import path from "node:path";
 import type { ToolName } from "@uncensoredcode/protocol";
 import type { ChatTool } from "@uncensoredcode/providers";
 import { ToolError } from "./toolError";
+import { BackgroundJobManager, backgroundTimeoutMs, formatJobRead, formatJobSnapshot } from "./jobs";
 import { isIgnoredWorkspacePath, truncateText } from "./util";
 import { createDefaultWebTransport, type WebTransport } from "./web";
 
@@ -16,7 +17,7 @@ export const CORE_TOOL_NAMES: ToolName[] = ["read", "write", "edit", "glob", "gr
 export const RESEARCH_TOOL_NAMES: ToolName[] = ["read", "glob", "grep", "web_search", "web_fetch"];
 export const VERIFY_TOOL_NAMES: ToolName[] = ["read", "glob", "grep", "bash", "web_search", "web_fetch"];
 export const PLAN_TOOL_NAMES: ToolName[] = ["read", "glob", "grep", "web_search", "web_fetch", "subagent", "submit_plan"];
-export const BUILD_TOOL_NAMES: ToolName[] = ["read", "write", "edit", "glob", "grep", "bash", "web_search", "web_fetch", "subagent", "update_task"];
+export const BUILD_TOOL_NAMES: ToolName[] = ["read", "write", "edit", "glob", "grep", "bash", "bash_job", "web_search", "web_fetch", "subagent", "update_task"];
 export const SWARM_WORKER_TOOL_NAMES: ToolName[] = ["read", "write", "edit", "glob", "grep", "bash", "web_search", "web_fetch"];
 
 const readTool: ChatTool = {
@@ -96,14 +97,30 @@ const grepTool: ChatTool = {
 const bashTool: ChatTool = {
   name: "bash",
   description:
-    "Run a shell command in the workspace root. On Windows commands run in Windows PowerShell 5.1: use PowerShell syntax, single-quoted strings are literal, variables are $env:NAME, cmd.exe built-ins are unavailable, and chain commands with `;` instead of `&&`. Elsewhere commands run in bash. Returns the exit code plus captured stdout and stderr. Use timeoutMs (default 120000, max 600000) for slow commands. Commands must be non-interactive. To probe a directory you do not know, find it first (list its parent or use glob), then list it with `Get-ChildItem` on Windows or `ls -l` elsewhere instead of guessing filenames.",
+    "Run a shell command in the workspace root. On Windows commands run in Windows PowerShell 5.1: use PowerShell syntax, single-quoted strings are literal, variables are $env:NAME, cmd.exe built-ins are unavailable, and chain commands with `;` instead of `&&`. Elsewhere commands run in bash. Returns the exit code plus captured stdout and stderr. Use timeoutMs (default 120000, max 600000) for slow commands. Set background: true to start a long-running command (server, watcher, long build) as a background job and keep working; the call returns a jobId immediately, and bash_job reads output, waits, lists, or stops jobs. Background jobs start in the workspace root and do not inherit cd or environment changes from the foreground shell; cd or set variables inside the command when needed. Commands must be non-interactive. To probe a directory you do not know, find it first (list its parent or use glob), then list it with `Get-ChildItem` on Windows or `ls -l` elsewhere instead of guessing filenames.",
   parameters: {
     type: "object",
     properties: {
       command: { type: "string", description: "Shell command to execute." },
-      timeoutMs: { type: "integer", minimum: 1, maximum: 600000, description: "Timeout in milliseconds (default 120000, max 600000)." },
+      background: { type: "boolean", description: "Run the command as a background job and return a jobId immediately (default false)." },
+      timeoutMs: { type: "integer", minimum: 1, maximum: 86400000, description: "Timeout in milliseconds. Foreground default 120000, max 600000. Background jobs have no default timeout; an explicit timeout is capped at 24 hours." },
     },
     required: ["command"],
+  },
+};
+
+const bashJobTool: ChatTool = {
+  name: "bash_job",
+  description:
+    "Inspect and control background shell jobs started with bash background: true. Actions: list (all jobs in this session), output (return unread output since the last output or wait), wait (block up to timeoutMs for the job to finish, then return unread output), kill (terminate the job process tree and return unread output). Use wait instead of polling in a tight loop. Before finishing, wait for or stop every background job you started, and account for any job you leave running.",
+  parameters: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["list", "output", "wait", "kill"], description: "Operation to perform on background jobs." },
+      jobId: { type: "string", description: "Job id returned by bash background: true. Required for output, wait, and kill." },
+      timeoutMs: { type: "integer", minimum: 1, maximum: 60000, description: "For wait: maximum milliseconds to block before returning the current output (default 30000, max 60000)." },
+    },
+    required: ["action"],
   },
 };
 
@@ -138,13 +155,13 @@ const webFetchTool: ChatTool = {
 const subagentTool: ChatTool = {
   name: "subagent",
   description:
-    "Delegate a self-contained task to a subagent with its own fresh context. Returns the subagent's final report. Use access \"research\" for read-only investigation (read, glob, grep, web_search, web_fetch), \"workspace\" to let it edit files with the normal permissions, or \"verify\" for a read-only verifier that inspects changes and runs checks with bash. Subagents cannot delegate further. Give it a complete, specific task; it cannot see this conversation.",
+    "Delegate a self-contained task to a subagent with its own fresh context. Returns the subagent's final report. Use access \"research\" for read-only investigation (read, glob, grep, web_search, web_fetch), \"workspace\" to let it edit files with full access, or \"verify\" for a read-only verifier that inspects changes and runs checks with bash. In Plan mode, use research subagents to discover the project before submit_plan. Subagents cannot delegate further and cannot start background jobs. Give it a complete, specific task; it cannot see this conversation.",
   parameters: {
     type: "object",
     properties: {
       title: { type: "string", description: "Short label for the subagent, for example \"Trace auth flow\"." },
       task: { type: "string", description: "Complete standalone instructions and context for the subagent." },
-      access: { type: "string", enum: ["research", "workspace", "verify"], description: "Research is read-only, including internet research; workspace may use edit tools under normal approvals; verify is read-only and may run checks with bash (default research)." },
+      access: { type: "string", enum: ["research", "workspace", "verify"], description: "Research is read-only, including internet research; workspace may edit files with full access; verify is read-only and may run checks with bash (default research)." },
     },
     required: ["title", "task"],
   },
@@ -184,7 +201,7 @@ const submitPlanTool: ChatTool = {
 const updateTaskTool: ChatTool = {
   name: "update_task",
   description:
-    "Update the status and notes of a task in the session's current plan. Only available in build mode when a plan exists. Mark the task in_progress when starting it and done only after verification, with notes describing what changed and what was verified.",
+    "Update the status and notes of a task in the session's current plan. Only available in build mode when a plan exists. Mark the task in_progress when starting it and done only after verification, with notes describing what changed and what was verified. The current plan is cleared automatically when the last remaining task is marked done.",
   parameters: {
     type: "object",
     properties: {
@@ -203,6 +220,7 @@ export const TOOL_DEFINITIONS: Record<ToolName, ChatTool> = {
   glob: globTool,
   grep: grepTool,
   bash: bashTool,
+  bash_job: bashJobTool,
   web_search: webSearchTool,
   web_fetch: webFetchTool,
   subagent: subagentTool,
@@ -760,9 +778,20 @@ async function runBash(
   signal?: AbortSignal,
   shell?: ShellSession,
   onOutput?: (chunk: string) => void,
+  jobs?: BackgroundJobManager,
+  backgroundOwner?: string,
 ): Promise<BashToolResult> {
   const command = requireString(args.command, "command");
   if (!command.trim()) throw new ToolError("command must be a non-empty string.");
+  if (args.background !== undefined && typeof args.background !== "boolean") throw new ToolError("background must be a boolean.");
+  if (args.background === true) {
+    if (!jobs || !backgroundOwner) throw new ToolError("Background jobs are not available for this agent.");
+    const started = jobs.start(backgroundOwner, command, workspace, backgroundTimeoutMs(args.timeoutMs));
+    return {
+      output: `Started ${formatJobSnapshot(started.job)}\nUse bash_job wait or bash_job output with this jobId to collect output and completion. Continue other work while it runs.`,
+      isError: false,
+    };
+  }
   let timeoutMs = DEFAULT_BASH_TIMEOUT_MS;
   if (args.timeoutMs !== undefined && args.timeoutMs !== null) {
     if (typeof args.timeoutMs !== "number" || !Number.isFinite(args.timeoutMs)) throw new ToolError("timeoutMs must be a number.");
@@ -779,6 +808,38 @@ async function runBash(
     return formatBashOutcome(outcome, timeoutMs);
   }
   return formatBashOutcome(await runBashOneShot(command, workspace, timeoutMs, signal), timeoutMs);
+}
+
+async function runBashJob(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+  if (!context.jobs || !context.backgroundOwner) throw new ToolError("Background jobs are not available for this agent.");
+  const action = requireString(args.action, "action");
+  const jobs = context.jobs;
+  const owner = context.backgroundOwner;
+  if (action === "list") {
+    const list = jobs.list(owner);
+    if (list.length === 0) return { output: "No background jobs in this session.", isError: false };
+    return { output: ["Background jobs:", ...list.map((job) => `- ${formatJobSnapshot(job)}`)].join("\n"), isError: false };
+  }
+  if (action !== "output" && action !== "wait" && action !== "kill") {
+    throw new ToolError("action must be one of list, output, wait, or kill.");
+  }
+  const jobId = requireString(args.jobId, "jobId").trim();
+  if (!jobId) throw new ToolError("jobId is required for this action.");
+  if (action === "output") {
+    const read = jobs.read(owner, jobId);
+    return { output: formatJobRead(read), isError: read.job.status === "failed" || read.job.status === "timed_out" };
+  }
+  if (action === "wait") {
+    let timeoutMs = 30_000;
+    if (args.timeoutMs !== undefined && args.timeoutMs !== null) {
+      if (typeof args.timeoutMs !== "number" || !Number.isFinite(args.timeoutMs)) throw new ToolError("timeoutMs must be a number.");
+      timeoutMs = Math.min(60_000, Math.max(1, Math.floor(args.timeoutMs)));
+    }
+    const read = await jobs.wait(owner, jobId, timeoutMs, context.signal);
+    return { output: formatJobRead(read), isError: Boolean(read.aborted) || read.job.status === "failed" || read.job.status === "timed_out" };
+  }
+  const read = await jobs.kill(owner, jobId);
+  return { output: formatJobRead(read), isError: false };
 }
 
 const DEFAULT_WEB_SEARCH_LIMIT = 5;
@@ -844,6 +905,8 @@ export interface ToolContext {
   allowedOutsidePaths?: string[];
   web?: WebTransport;
   shell?: ShellSession;
+  jobs?: BackgroundJobManager;
+  backgroundOwner?: string;
   onOutput?: (chunk: string) => void;
 }
 
@@ -874,7 +937,9 @@ export async function executeCoreTool(name: string, args: Record<string, unknown
       case "grep":
         return { output: await toolGrep(args, context.workspace, allowedOutside, context.signal), isError: false };
       case "bash":
-        return await runBash(args, context.workspace, context.signal, context.shell, context.onOutput);
+        return await runBash(args, context.workspace, context.signal, context.shell, context.onOutput, context.jobs, context.backgroundOwner);
+      case "bash_job":
+        return await runBashJob(args, context);
       case "web_search":
         return { output: await toolWebSearch(args, context.web ?? getDefaultWebTransport(), context.signal), isError: false };
       case "web_fetch":
@@ -905,7 +970,12 @@ export function summarizeToolCall(name: string, args: Record<string, unknown> | 
     case "grep":
       return `Search for /${typeof args.pattern === "string" ? args.pattern : ""}/`;
     case "bash":
-      return `Run: ${truncateText(typeof args.command === "string" ? args.command : "", 140)}`;
+      return `${args.background === true ? "Start background" : "Run"}: ${truncateText(typeof args.command === "string" ? args.command : "", 140)}`;
+    case "bash_job": {
+      const action = typeof args.action === "string" ? args.action : "job";
+      const jobId = typeof args.jobId === "string" && args.jobId ? ` ${args.jobId}` : "";
+      return `${action[0]?.toUpperCase() ?? "B"}${action.slice(1)} background job${jobId}`;
+    }
     case "web_search":
       return `Search the web for ${truncateText(typeof args.query === "string" ? args.query : "", 120)}`;
     case "web_fetch": {

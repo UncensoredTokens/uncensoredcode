@@ -421,6 +421,10 @@ export async function runCommand(argv: string[]): Promise<number> {
         printPlan(event.plan);
         break;
       }
+      case "plan.cleared": {
+        say(`  ${paint.leaf("✓")} ${paint.bold("plan complete")} ${paint.dim(truncate(event.plan.goal, 80))}`);
+        break;
+      }
       case "compaction.started": {
         endReasoning();
         say(`  ${paint.dim(`compacting context (${event.reason}, ${event.beforeTokens} tokens)…`)}`);

@@ -7,8 +7,14 @@ import {
   DEFAULT_UNCENSOREDTOKENS_BASE_URL,
   PERMISSION_TOOL_NAMES,
   UNCENSOREDCODE_VERSION,
+  appendPlanHistory,
+  MAX_MESSAGE_IMAGES,
+  MAX_MESSAGE_IMAGE_BYTES,
+  MESSAGE_IMAGE_MIME_TYPES,
+  base64DecodedLength,
   clearQueueSchema,
   compactSchema,
+  hasMessageContent,
   completeChatGptAuthSchema,
   createProviderSchema,
   createSessionSchema,
@@ -16,6 +22,7 @@ import {
   editMessageSchema,
   enqueueMessageSchema,
   getPreset,
+  isPlanComplete,
   retractMessageSchema,
   sendMessageSchema,
   startChatGptAuthSchema,
@@ -41,6 +48,7 @@ import {
   type EnqueueMessageInput,
   type EnqueueMessageResponse,
   type Message,
+  type MessageImage,
   type MessageInterruption,
   type ModelInfo,
   type ModelListResult,
@@ -56,6 +64,8 @@ import {
   type ProviderSummary,
   type ProviderTestResult,
   type RetractMessageResponse,
+  type RunKind,
+  type RunStats,
   type SendMessageInput,
   type SendMessageResponse,
   type Session,
@@ -165,6 +175,7 @@ import {
 import { PLAN_STEP_BUDGET, isPlanSmallTalk } from "./prompts/plan";
 import { buildVerifierSystemPrompt } from "./prompts/verifier";
 import { ShellSession } from "./shell";
+import { BackgroundJobManager } from "./jobs";
 import {
   FallbackSecretStore,
   PROVIDERS_FILE,
@@ -294,6 +305,8 @@ interface RunContext {
   verificationDirty?: boolean;
   verificationPassed?: boolean;
   verificationFailures?: number;
+  planDiscoveryRequired?: boolean;
+  planDiscoverySatisfied?: boolean;
 }
 
 interface ToolRunResult {
@@ -309,8 +322,25 @@ interface ToolOutputRelay {
 
 interface AgentStartOptions {
   text: string;
+  images?: MessageImage[];
   mode?: "build" | "plan";
   autoApprove: boolean;
+}
+
+function matchesImageSignature(bytes: Buffer, mimeType: MessageImage["mimeType"]): boolean {
+  if (mimeType === "image/png") {
+    return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  }
+  if (mimeType === "image/jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mimeType === "image/gif") {
+    if (bytes.length < 6) return false;
+    const header = bytes.toString("ascii", 0, 6);
+    return header === "GIF87a" || header === "GIF89a";
+  }
+  if (mimeType === "image/webp") {
+    return bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+  }
+  return false;
 }
 
 function slugify(value: string): string {
@@ -319,6 +349,14 @@ function slugify(value: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
+}
+
+function workspaceHasProjectFiles(workspace: string): boolean {
+  try {
+    return readdirSync(workspace, { withFileTypes: true }).some((entry) => ![".git", "node_modules", ".uncensoredcode", ".DS_Store"].includes(entry.name));
+  } catch {
+    return false;
+  }
 }
 
 function normalizeHttpUrl(value: string): string {
@@ -459,6 +497,9 @@ export class UncensoredCodeEngine {
   private approvals = new Map<string, ApprovalEntry & { run: RunContext }>();
   private subagentRuns = new Map<string, SubagentControl>();
   private shells = new Map<string, ShellSession>();
+  private jobs = new BackgroundJobManager();
+  private runUsage = new Map<string, Usage>();
+  private runStartedMs = new Map<string, number>();
   private queueDraining = new Set<string>();
   private modelCache = new Map<string, { models: ModelInfo[]; fetchedAt: number }>();
   private utEntitlementsCache = new Map<string, { data: UtEntitlements; fetchedAt: number }>();
@@ -579,6 +620,9 @@ export class UncensoredCodeEngine {
     this.utConnectFlows.clear();
     for (const shell of this.shells.values()) shell.dispose();
     this.shells.clear();
+    this.jobs.disposeAll();
+    this.runUsage.clear();
+    this.runStartedMs.clear();
     try {
       this.store.close();
     } catch {
@@ -711,6 +755,7 @@ export class UncensoredCodeEngine {
     if (validated.defaultProviderId !== undefined) next.defaultProviderId = validated.defaultProviderId || undefined;
     if (validated.defaultModelId !== undefined) next.defaultModelId = validated.defaultModelId || undefined;
     if (validated.theme !== undefined) next.theme = validated.theme;
+    if (validated.completionSound !== undefined) next.completionSound = validated.completionSound;
     if (validated.swarmConcurrency !== undefined) next.swarmConcurrency = validated.swarmConcurrency;
     this.config = next;
     this.persistConfig();
@@ -1685,6 +1730,7 @@ export class UncensoredCodeEngine {
     return {
       ...summary,
       messages: deepClone(session.messages),
+      planHistory: deepClone(session.planHistory ?? []),
       compactions: deepClone(session.compactions),
       checkpoints: deepClone(session.checkpoints),
       pinnedFacts: [...session.pinnedFacts],
@@ -1870,7 +1916,7 @@ export class UncensoredCodeEngine {
       enabledSkills: [],
       subagents: [],
       queue: [],
-      access: "ask",
+      access: "full",
       approvedTools: [],
       outsideDirectories: [],
       compactedUpTo: 0,
@@ -1942,6 +1988,87 @@ export class UncensoredCodeEngine {
     return index;
   }
 
+  private parseTaskUpdateCall(call: ToolCall): { taskId: string; status: TaskStatus; notes?: string } | undefined {
+    if (call.name !== "update_task") return undefined;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(call.arguments);
+    } catch {
+      return undefined;
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const args = raw as Record<string, unknown>;
+    const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+    const status = args.status;
+    if (!taskId || (status !== "pending" && status !== "in_progress" && status !== "done" && status !== "blocked" && status !== "cancelled")) return undefined;
+    const notes = typeof args.notes === "string" && args.notes.trim() ? args.notes.trim() : undefined;
+    return { taskId, status, ...(notes ? { notes } : {}) };
+  }
+
+  private replayPlanTasks(plan: Plan, messages: Message[]): Plan {
+    const next = deepClone(plan);
+    for (const task of next.tasks) {
+      task.status = "pending";
+      delete task.notes;
+    }
+    let updatedAt = next.createdAt;
+    const planStart = Date.parse(next.createdAt);
+    const results = new Map<string, Message>();
+    for (const message of messages) {
+      if (message.role === "tool" && message.toolCallId) results.set(message.toolCallId, message);
+    }
+    for (const message of messages) {
+      if (message.role !== "assistant" || !message.toolCalls?.length) continue;
+      if (Number.isFinite(planStart)) {
+        const stamp = Date.parse(message.createdAt);
+        if (Number.isFinite(stamp) && stamp < planStart) continue;
+      }
+      for (const call of message.toolCalls) {
+        const parsed = this.parseTaskUpdateCall(call);
+        if (!parsed) continue;
+        const result = results.get(call.id);
+        if (!result || result.isError || result.interrupted === "cancelled" || !result.content.startsWith("Task ")) continue;
+        const task = next.tasks.find((item) => item.id === parsed.taskId);
+        if (!task) continue;
+        task.status = parsed.status;
+        if (parsed.notes !== undefined) task.notes = parsed.notes;
+        updatedAt = result.createdAt || message.createdAt || updatedAt;
+      }
+    }
+    next.updatedAt = updatedAt;
+    return next;
+  }
+
+  private rewindPlans(session: SessionRecord, cutoffIso?: string): void {
+    const cutoff = Date.parse(cutoffIso ?? "");
+    const atOrAfter = (iso?: string) => {
+      if (!Number.isFinite(cutoff)) return true;
+      const stamp = Date.parse(iso ?? "");
+      return !Number.isFinite(stamp) || stamp >= cutoff;
+    };
+    const kept: Plan[] = [];
+    let restored: Plan | undefined;
+    for (const item of session.planHistory ?? []) {
+      if (atOrAfter(item.createdAt)) continue;
+      if (atOrAfter(item.updatedAt)) {
+        restored = item;
+        continue;
+      }
+      kept.push(item);
+    }
+    if (kept.length > 0) session.planHistory = kept;
+    else delete session.planHistory;
+    if (session.plan) {
+      if (atOrAfter(session.plan.createdAt)) session.plan = undefined;
+      else session.plan = this.replayPlanTasks(session.plan, session.messages);
+    }
+    if (!session.plan && restored) {
+      const replayed = this.replayPlanTasks(restored, session.messages);
+      if (isPlanComplete(replayed)) session.planHistory = appendPlanHistory(session.planHistory, replayed);
+      else session.plan = replayed;
+    }
+  }
+
   private rewindSessionTo(session: SessionRecord, index: number): void {
     const target = session.messages[index];
     const removed = session.messages.slice(index);
@@ -1979,10 +2106,11 @@ export class UncensoredCodeEngine {
     session.checkpoints = session.checkpoints.filter((checkpoint) => checkpoint.messageIndex < index);
     session.undone = [];
     session.lastError = undefined;
-    if (session.plan && createdAtOrLater(session.plan.createdAt)) session.plan = undefined;
+    this.rewindPlans(session, target.createdAt);
     if (session.swarm && createdAtOrLater(session.swarm.startedAt)) session.swarm = undefined;
     session.subagents = session.subagents.filter((record) => !createdAtOrLater(record.createdAt));
-    if (index === 0 && session.title === this.deriveTitle(target.content)) session.title = DEFAULT_TITLE;
+    const targetTitle = this.deriveTitle(target.content) || (target.images?.length ? "Shared image" : "");
+    if (index === 0 && session.title === targetTitle) session.title = DEFAULT_TITLE;
     session.contextTokens = this.estimateSessionContext(session);
   }
 
@@ -2012,6 +2140,8 @@ export class UncensoredCodeEngine {
       throw new EngineError("Cannot edit a message while the session is running.", "session_busy", 409);
     }
     const index = this.userMessageIndex(session, validated.messageId);
+    const original = session.messages[index];
+    const images = original.images?.length ? deepClone(original.images) : undefined;
     this.rewindSessionTo(session, index);
     session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
@@ -2019,6 +2149,7 @@ export class UncensoredCodeEngine {
     this.emit({ type: "session.rewound", sessionId, session: deepClone(this.toSession(session)) });
     const started = await this.startAgentRun(session, {
       text: validated.text,
+      images,
       mode: session.mode === "plan" ? "plan" : "build",
       autoApprove: false,
     });
@@ -2036,6 +2167,7 @@ export class UncensoredCodeEngine {
     for (const agent of session.subagents) this.disposeShell(`subagent:${agent.id}`);
     for (const worker of session.swarm?.workers ?? []) this.disposeShell(`swarm:${worker.id}`);
     this.disposeShell(`session:${id}`);
+    this.jobs.disposeOwner(id);
     this.sessions.delete(id);
     this.store.delete(id);
     forceRemoveDir(checkpointRepoDir(this.home, id));
@@ -2044,6 +2176,28 @@ export class UncensoredCodeEngine {
 
   private isDefaultTitle(title: string): boolean {
     return !title || title === DEFAULT_TITLE;
+  }
+
+  private validateImages(images: MessageImage[] | undefined): MessageImage[] | undefined {
+    if (!images || images.length === 0) return undefined;
+    if (images.length > MAX_MESSAGE_IMAGES) throw new EngineError(`A message can include at most ${MAX_MESSAGE_IMAGES} images.`, "invalid_image", 400);
+    const validated: MessageImage[] = [];
+    for (const image of images) {
+      if (!(MESSAGE_IMAGE_MIME_TYPES as readonly string[]).includes(image.mimeType)) {
+        throw new EngineError(`Image "${image.name}" has an unsupported image type.`, "invalid_image", 400);
+      }
+      const data = typeof image.data === "string" ? image.data.replace(/\s+/g, "") : "";
+      const decodedLength = base64DecodedLength(data);
+      if (decodedLength <= 0 || decodedLength > MAX_MESSAGE_IMAGE_BYTES) {
+        throw new EngineError(`Image "${image.name}" must be valid base64 and no larger than 5 MB.`, "invalid_image", 400);
+      }
+      const bytes = Buffer.from(data, "base64");
+      if (bytes.length > MAX_MESSAGE_IMAGE_BYTES || !matchesImageSignature(bytes, image.mimeType)) {
+        throw new EngineError(`Image "${image.name}" is not a valid ${image.mimeType} file.`, "invalid_image", 400);
+      }
+      validated.push({ ...image, data, size: bytes.length });
+    }
+    return validated;
   }
 
   private deriveTitle(text: string): string {
@@ -2078,11 +2232,12 @@ export class UncensoredCodeEngine {
     this.assertReady();
     const session = this.requireSession(sessionId);
     const validated = parseInput(sendMessageSchema, input, "message");
-    if (!validated.text.trim()) throw new EngineError("Message text must not be empty.", "invalid_input", 400);
+    const images = this.validateImages(validated.images);
+    if (!hasMessageContent(validated.text, images)) throw new EngineError("Message text or at least one image is required.", "invalid_input", 400);
     if (this.runs.has(sessionId)) {
       throw new EngineError("This session already has an active run. Wait for it to finish or cancel it first.", "session_busy", 409);
     }
-    return this.startAgentRun(session, { text: validated.text, mode: validated.mode, autoApprove: validated.autoApprove === true });
+    return this.startAgentRun(session, { text: validated.text, images, mode: validated.mode, autoApprove: validated.autoApprove === true });
   }
 
   private emitQueue(session: SessionRecord, runId?: string): void {
@@ -2105,12 +2260,14 @@ export class UncensoredCodeEngine {
     this.assertReady();
     const session = this.requireSession(sessionId);
     const validated = parseInput(enqueueMessageSchema, input, "queued message");
-    const text = validated.text.trim();
-    if (!text) throw new EngineError("Message text must not be empty.", "invalid_input", 400);
+    const images = this.validateImages(validated.images);
+    if (!hasMessageContent(validated.text, images)) throw new EngineError("Message text or at least one image is required.", "invalid_input", 400);
     const mode = validated.mode ?? (session.mode === "plan" ? "plan" : session.mode === "swarm" ? "swarm" : "build");
+    if (mode === "swarm" && images) throw new EngineError("Swarm mode does not support images.", "invalid_input", 400);
     const item: SessionQueueItem = {
       id: newId("q"),
       text: validated.text,
+      ...(images ? { images } : {}),
       mode,
       autoApprove: validated.autoApprove === true,
       status: "queued",
@@ -2171,6 +2328,7 @@ export class UncensoredCodeEngine {
     const item: SessionQueueItem = {
       id: newId("q"),
       text: previous.text,
+      ...(previous.images?.length ? { images: deepClone(previous.images) } : {}),
       mode: previous.mode,
       autoApprove: previous.autoApprove,
       status: "queued",
@@ -2217,6 +2375,7 @@ export class UncensoredCodeEngine {
               ? await this.runSwarm(sessionId, { goal: item.text })
               : await this.startAgentRun(session, {
                   text: item.text,
+                  images: item.images,
                   mode: item.mode === "plan" ? "plan" : "build",
                   autoApprove: item.autoApprove,
                 });
@@ -2273,6 +2432,7 @@ export class UncensoredCodeEngine {
 
   private async startAgentRun(session: SessionRecord, options: AgentStartOptions): Promise<SendMessageResponse> {
     const mode: "build" | "plan" = options.mode ?? (session.mode === "plan" ? "plan" : "build");
+    const images = this.validateImages(options.images);
     const runId = newId("run");
     const run: RunContext = {
       runId,
@@ -2292,6 +2452,8 @@ export class UncensoredCodeEngine {
     };
     this.createRunDone(run);
     this.runs.set(session.id, run);
+    this.runStartedMs.set(runId, Date.now());
+    this.runUsage.delete(runId);
     const messageIndex = session.messages.length;
     try {
       const checkpoint = await this.createCheckpoint(session, run, messageIndex, options.text);
@@ -2301,11 +2463,17 @@ export class UncensoredCodeEngine {
       if (checkpoint) run.checkpoint = checkpoint;
       session.mode = mode;
       if (this.isDefaultTitle(session.title)) {
-        const title = this.deriveTitle(options.text);
+        const title = this.deriveTitle(options.text) || (images ? "Shared image" : "");
         if (title) session.title = title;
       }
       if (session.undone.length > 0) session.undone = [];
-      const userMessage: Message = { id: newId("msg"), role: "user", content: options.text, createdAt: nowIso() };
+      const userMessage: Message = {
+        id: newId("msg"),
+        role: "user",
+        content: options.text,
+        ...(images ? { images: deepClone(images) } : {}),
+        createdAt: nowIso(),
+      };
       session.messages.push(userMessage);
       session.status = "running";
       session.lastError = undefined;
@@ -2374,7 +2542,9 @@ export class UncensoredCodeEngine {
       }
       flushPending();
       if (message.role === "user") {
-        out.push({ role: "user", content: message.content ?? "" });
+        const user: ChatMessage = { role: "user", content: message.content ?? "" };
+        if (message.images?.length) user.images = deepClone(message.images);
+        out.push(user);
       } else if (message.role === "assistant") {
         const calls = message.toolCalls && message.toolCalls.length > 0 ? message.toolCalls : undefined;
         const content = message.content ?? "";
@@ -2404,8 +2574,41 @@ export class UncensoredCodeEngine {
 
   private addUsage(session: SessionRecord, delta: Usage, runId?: string): Usage {
     session.usage = addUsageTotals(session.usage, delta);
+    if (runId) this.runUsage.set(runId, addUsageTotals(this.runUsage.get(runId), delta));
     this.emit({ type: "usage.updated", sessionId: session.id, runId, usage: deepClone(session.usage) });
     return session.usage;
+  }
+
+  private buildRunStats(run: RunContext): RunStats {
+    const startedMs = this.runStartedMs.get(run.runId) ?? Date.now();
+    const finishedMs = Date.now();
+    const durationMs = Math.max(0, finishedMs - startedMs);
+    const usage = normalizeUsage(this.runUsage.get(run.runId));
+    const stats: RunStats = {
+      startedAt: new Date(startedMs).toISOString(),
+      finishedAt: new Date(finishedMs).toISOString(),
+      durationMs,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      tokensPerSecond: durationMs > 0 ? Math.round((usage.totalTokens / (durationMs / 1000)) * 10) / 10 : 0,
+    };
+    if (usage.reasoningTokens !== undefined) stats.reasoningTokens = usage.reasoningTokens;
+    if (usage.cachedInputTokens !== undefined) stats.cachedInputTokens = usage.cachedInputTokens;
+    return stats;
+  }
+
+  private lastRunAssistant(session: SessionRecord, fromIndex: number): Message | undefined {
+    for (let index = session.messages.length - 1; index >= fromIndex; index--) {
+      const message = session.messages[index];
+      if (message.role === "assistant") return message;
+    }
+    return undefined;
+  }
+
+  private clearRunAccounting(runId: string): void {
+    this.runUsage.delete(runId);
+    this.runStartedMs.delete(runId);
   }
 
   private finalizeStepUsage(
@@ -2641,9 +2844,12 @@ export class UncensoredCodeEngine {
     const stepLimit = run.mode === "plan" ? this.stepLimits.plan : this.stepLimits.build;
     // Pure greetings/thanks never need project tools, so they cannot start a tool loop.
     const smallTalk = run.mode === "plan" && isPlanSmallTalk(userText);
+    run.planDiscoveryRequired = run.mode === "plan" && !session.plan && workspaceHasProjectFiles(session.workspace);
+    run.planDiscoverySatisfied = false;
     let wrapUp: WrapUpState | undefined;
     let wrapUpAttempted = false;
-    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, title: truncateText(userText.replace(/\s+/g, " ").trim(), 80) });
+    const runTitle = userText.trim() || (session.messages[turnStartIndex - 1]?.images?.length ? "Shared image" : "");
+    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, kind: run.kind, title: truncateText(runTitle.replace(/\s+/g, " ").trim(), 80) });
     try {
       // Keep going until the model stops calling tools, the run is cancelled, an error
       // ends the run, or the step ceiling / repeated-tool guard triggers a final wrap-up
@@ -2654,6 +2860,7 @@ export class UncensoredCodeEngine {
           break;
         }
         if (!wrapUp && steps >= stepLimit) {
+          run.planDiscoveryRequired = false;
           wrapUp = {
             reason: "step_limit",
             message: `Stopped after ${steps} steps: the model reached this turn's step limit (${stepLimit}) and did not finish the wrap-up request.`,
@@ -2877,6 +3084,7 @@ export class UncensoredCodeEngine {
         this.emit({ type: "message.completed", sessionId: session.id, runId: run.runId, message: deepClone(assistantMessage) });
         this.emitSessionUpdated(session, run.runId);
         if (loopError) {
+          run.planDiscoveryRequired = false;
           wrapUp = { reason: "tool_loop", message: `Stopped: ${loopError.message}` };
           this.emitNotice(session.id, "info", "Repeated tool calls detected — asking the model to wrap up with what it has found.", run.runId);
           continue;
@@ -3025,6 +3233,22 @@ export class UncensoredCodeEngine {
           this.emitNotice(session.id, "warning", `Could not record the after-run checkpoint (${snapshot.error}). Undo will not include this run.`, run.runId);
         }
       }
+      let stats: RunStats | undefined;
+      let messageId: string | undefined;
+      if (runStatus === "completed") {
+        stats = this.buildRunStats(run);
+        const target = this.lastRunAssistant(session, turnStartIndex);
+        if (target) {
+          target.runStats = stats;
+          messageId = target.id;
+        }
+      }
+      if (this.sessions.get(session.id) !== session) {
+        this.runs.delete(session.id);
+        this.clearRunAccounting(run.runId);
+        this.resolveRunDone(run);
+        return;
+      }
       session.updatedAt = nowIso();
       run.finished = true;
       this.save(session);
@@ -3034,15 +3258,21 @@ export class UncensoredCodeEngine {
         type: "run.completed",
         sessionId: session.id,
         runId: run.runId,
+        kind: run.kind,
         status: runStatus,
+        queueContinues: session.queue.some((item) => item.status === "queued"),
+        ...(stats ? { stats } : {}),
+        ...(messageId ? { messageId } : {}),
         ...(runError ? { error: runError } : {}),
       });
+      this.clearRunAccounting(run.runId);
       this.resolveRunDone(run);
       if (!this.closed) void this.dispatchQueue(session.id);
     } catch (err) {
       this.runs.delete(session.id);
+      this.clearRunAccounting(run.runId);
       this.emit({ type: "error", sessionId: session.id, runId: run.runId, message: `Failed to finalize run: ${errorMessage(err)}` });
-      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, status: "error", error: errorMessage(err) });
+      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, kind: run.kind, status: "error", error: errorMessage(err) });
       this.resolveRunDone(run);
       if (!this.closed) void this.dispatchQueue(session.id);
     }
@@ -3224,8 +3454,20 @@ export class UncensoredCodeEngine {
     if (name === "subagent") return this.subagentTool(run, session, args, call.id);
     if (name === "submit_plan") return this.submitPlanTool(session, args, run);
     if (name === "update_task") return this.updateTaskTool(session, args, run);
+    if (name === "bash_job") {
+      if (run.kind !== "agent" || run.mode !== "build") return { output: "Background jobs are only available to the main agent in Build mode.", isError: true };
+      const jobPermission = this.effectivePermission(run, session, "bash");
+      if (jobPermission === "deny") return { output: "Tool \"bash_job\" is denied by the current permission settings.", isError: true };
+      if (jobPermission === "ask") {
+        const decision = await this.requestApproval(run, session, call, args);
+        if (decision === "deny") return { output: "The user denied permission to manage background jobs. Do not retry unless the user asks again.", isError: true };
+        if (decision === "allow_session") this.grantSessionTool(run, session, "bash");
+      }
+      return this.executeToolWithOutput("bash_job", args, { workspace: session.workspace, signal: run.abort.signal, jobs: this.jobs, backgroundOwner: session.id }, undefined);
+    }
     if (!CORE_TOOL_NAMES.includes(name)) return { output: `Unknown tool: ${call.name}`, isError: true };
     const shell = name === "bash" ? this.shellFor(`session:${session.id}`, session.workspace) : undefined;
+    const jobContext = name === "bash" && run.kind === "agent" && run.mode === "build" ? { jobs: this.jobs, backgroundOwner: session.id } : {};
     const outputRelay = name === "bash" ? this.toolOutputEmitter(session.id, run.runId, call.id, call.name) : undefined;
     const permission = this.effectivePermission(run, session, name as keyof ProviderPermissions);
     if (permission === "deny") {
@@ -3247,6 +3489,7 @@ export class UncensoredCodeEngine {
             allowedOutsidePaths: alreadyGranted ? granted : [...granted, outside.directory],
             web: this.options.webTransport,
             ...(shell ? { shell } : {}),
+            ...jobContext,
             ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
           },
           outputRelay,
@@ -3272,6 +3515,7 @@ export class UncensoredCodeEngine {
           allowedOutsidePaths: [outside.directory],
           web: this.options.webTransport,
           ...(shell ? { shell } : {}),
+          ...jobContext,
           ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
         },
         outputRelay,
@@ -3295,6 +3539,7 @@ export class UncensoredCodeEngine {
         signal: run.abort.signal,
         web: this.options.webTransport,
         ...(shell ? { shell } : {}),
+        ...jobContext,
         ...(outputRelay ? { onOutput: outputRelay.onOutput } : {}),
       },
       outputRelay,
@@ -3723,6 +3968,7 @@ export class UncensoredCodeEngine {
     const control = this.createSubagentControl(run, record);
     this.subagentRuns.set(record.id, control);
     const status = await this.runSubagent(run, session, record, control);
+    if (run.mode === "plan" && status === "done") run.planDiscoverySatisfied = true;
     if (run.mode === "build" && status === "done") {
       if (access === "verify") {
         const verdict = verificationVerdict(record.summary);
@@ -3792,6 +4038,8 @@ export class UncensoredCodeEngine {
     };
     this.createRunDone(run);
     this.runs.set(sessionId, run);
+    this.runStartedMs.set(runId, Date.now());
+    this.runUsage.delete(runId);
     const title = truncateText((validated.title ?? "").trim() || this.deriveTitle(task) || "Subagent", 80);
     try {
       const checkpoint = await this.createCheckpoint(session, run, session.messages.length, `Subagent: ${title}`);
@@ -3829,7 +4077,7 @@ export class UncensoredCodeEngine {
   private async executeManagedSubagent(run: RunContext, session: SessionRecord, record: SubagentRecord, control: SubagentControl): Promise<void> {
     let runStatus: "completed" | "cancelled" | "error" = "completed";
     let runError: string | undefined;
-    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, title: `Agent: ${record.title}` });
+    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: run.mode, kind: run.kind, title: `Agent: ${record.title}` });
     try {
       const result = await this.runSubagent(run, session, record, control);
       if (result === "cancelled") {
@@ -3881,14 +4129,18 @@ export class UncensoredCodeEngine {
         type: "run.completed",
         sessionId: session.id,
         runId: run.runId,
+        kind: run.kind,
         status: runStatus,
+        queueContinues: session.queue.some((item) => item.status === "queued"),
         ...(runError ? { error: runError } : {}),
       });
+      this.clearRunAccounting(run.runId);
       if (!this.closed) void this.dispatchQueue(session.id);
     } catch (err) {
       this.runs.delete(session.id);
+      this.clearRunAccounting(run.runId);
       this.emit({ type: "error", sessionId: session.id, runId: run.runId, message: `Failed to finalize subagent: ${errorMessage(err)}` });
-      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, status: "error", error: errorMessage(err) });
+      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, kind: run.kind, status: "error", error: errorMessage(err) });
     }
   }
 
@@ -3976,6 +4228,13 @@ export class UncensoredCodeEngine {
   }
 
   private submitPlanTool(session: SessionRecord, args: Record<string, unknown>, run: RunContext): ToolRunResult {
+    if (run.planDiscoveryRequired && !run.planDiscoverySatisfied) {
+      return {
+        output:
+          'submit_plan rejected: this project has not been discovered by a research subagent yet. Call the subagent tool with access "research" first to inspect the project (entry points, relevant feature area, tests/build setup, and risks), then synthesize its findings and call submit_plan.',
+        isError: true,
+      };
+    }
     const goal = typeof args.goal === "string" ? args.goal.trim() : "";
     const summary = typeof args.summary === "string" ? args.summary.trim() : "";
     const tasks = this.normalizePlanTasks(args.tasks, { defaultStatus: "pending", preserveStatus: false });
@@ -4022,6 +4281,21 @@ export class UncensoredCodeEngine {
     const notes = typeof args.notes === "string" ? args.notes.trim() : undefined;
     if (notes !== undefined) task.notes = notes;
     const now = nowIso();
+    if (isPlanComplete(session.plan)) {
+      session.plan.updatedAt = now;
+      const planId = session.plan.id;
+      const completedPlan = deepClone(session.plan);
+      session.plan = undefined;
+      session.planHistory = appendPlanHistory(session.planHistory, completedPlan);
+      session.updatedAt = now;
+      this.save(session);
+      this.emit({ type: "plan.cleared", sessionId: session.id, runId: run.runId, planId, plan: completedPlan });
+      this.emitSessionUpdated(session, run.runId);
+      return {
+        output: `Task ${taskId} "${task.title}" -> ${status}.${notes ? `\nNotes: ${notes}` : ""}\nAll tasks are done, so the current plan has been cleared. Do not call update_task again; finish with a concise summary of what was completed and verified.`,
+        isError: false,
+      };
+    }
     session.plan.updatedAt = now;
     session.updatedAt = now;
     this.save(session);
@@ -4204,10 +4478,14 @@ export class UncensoredCodeEngine {
       afterSha,
       undoneAt: nowIso(),
       compactedUpTo: session.compactedUpTo,
+      planState: true,
+      ...(session.plan ? { plan: deepClone(session.plan) } : {}),
+      ...(session.planHistory?.length ? { planHistory: deepClone(session.planHistory) } : {}),
     };
     session.undone.push(record);
     session.checkpoints.splice(index, 1);
     session.messages = session.messages.slice(0, messageIndex);
+    if (removed.length > 0) this.rewindPlans(session, removed[0].createdAt);
     if (session.compactedUpTo > session.messages.length) session.compactedUpTo = session.messages.length;
     session.status = this.statusAfterHistoryChange();
     session.updatedAt = nowIso();
@@ -4233,6 +4511,12 @@ export class UncensoredCodeEngine {
     }
     session.undone.pop();
     session.messages = [...session.messages, ...deepClone(record.messages)];
+    if (record.planState) {
+      if (record.plan) session.plan = deepClone(record.plan);
+      else delete session.plan;
+      if (record.planHistory?.length) session.planHistory = deepClone(record.planHistory);
+      else delete session.planHistory;
+    }
     session.compactedUpTo = Math.min(record.compactedUpTo, session.messages.length);
     session.checkpoints.push(deepClone(record.checkpoint));
     session.status = this.statusAfterHistoryChange();
@@ -4349,6 +4633,8 @@ export class UncensoredCodeEngine {
     session.updatedAt = now;
     this.createRunDone(run);
     this.runs.set(sessionId, run);
+    this.runStartedMs.set(runId, Date.now());
+    this.runUsage.delete(runId);
     this.save(session);
     this.emitSessionUpdated(session, runId);
     void this.executeSwarm(run, session, goal, concurrency).finally(() => this.resolveRunDone(run));
@@ -4786,7 +5072,7 @@ export class UncensoredCodeEngine {
     };
     session.swarm = swarm;
     session.updatedAt = nowIso();
-    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: "swarm", title: truncateText(goal.replace(/\s+/g, " ").trim(), 80) });
+    this.emit({ type: "run.started", sessionId: session.id, runId: run.runId, mode: "swarm", kind: run.kind, title: truncateText(goal.replace(/\s+/g, " ").trim(), 80) });
     this.publishSwarm(session, run);
     const createdWorktrees: Array<{ worktree: string; branch: string }> = [];
     const isolation: SwarmIsolation = { mode: "git" };
@@ -4962,6 +5248,21 @@ export class UncensoredCodeEngine {
     try {
       if (run.cancelled) runStatus = "cancelled";
       if (runStatus === "cancelled") session.status = "idle";
+      let stats: RunStats | undefined;
+      let messageId: string | undefined;
+      if (runStatus === "completed") {
+        stats = this.buildRunStats(run);
+        if (summaryMessage) {
+          summaryMessage.runStats = stats;
+          messageId = summaryMessage.id;
+        }
+      }
+      if (this.sessions.get(session.id) !== session) {
+        this.runs.delete(session.id);
+        this.clearRunAccounting(run.runId);
+        this.resolveRunDone(run);
+        return;
+      }
       session.updatedAt = nowIso();
       run.finished = true;
       this.save(session);
@@ -4975,15 +5276,21 @@ export class UncensoredCodeEngine {
         type: "run.completed",
         sessionId: session.id,
         runId: run.runId,
+        kind: run.kind,
         status: runStatus,
+        queueContinues: session.queue.some((item) => item.status === "queued"),
+        ...(stats ? { stats } : {}),
+        ...(messageId ? { messageId } : {}),
         ...(runError ? { error: runError } : {}),
       });
+      this.clearRunAccounting(run.runId);
       this.resolveRunDone(run);
       if (!this.closed) void this.dispatchQueue(session.id);
     } catch (err) {
       this.runs.delete(session.id);
+      this.clearRunAccounting(run.runId);
       this.emit({ type: "error", sessionId: session.id, runId: run.runId, message: `Failed to finalize swarm: ${errorMessage(err)}` });
-      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, status: "error", error: errorMessage(err) });
+      this.emit({ type: "run.completed", sessionId: session.id, runId: run.runId, kind: run.kind, status: "error", error: errorMessage(err) });
       this.resolveRunDone(run);
       if (!this.closed) void this.dispatchQueue(session.id);
     }

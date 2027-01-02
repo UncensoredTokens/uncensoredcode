@@ -1,3 +1,5 @@
+import type { RunStats } from "@uncensoredcode/protocol";
+
 export function pad2(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
@@ -62,6 +64,18 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
   return `${minutes}m ${seconds}s`;
+}
+
+export function formatRunStats(stats: RunStats): string {
+  return `${formatTokens(stats.totalTokens)} tokens · ${stats.tokensPerSecond.toFixed(1)} tok/s · ${formatDuration(stats.durationMs)}`;
+}
+
+export function runStatsDetail(stats: RunStats): string {
+  const parts = [`Input ${stats.inputTokens.toLocaleString()} tokens`, `Output ${stats.outputTokens.toLocaleString()} tokens`];
+  if (stats.reasoningTokens) parts.push(`Reasoning ${stats.reasoningTokens.toLocaleString()} tokens`);
+  parts.push(`Average throughput ${stats.tokensPerSecond.toFixed(1)} tokens/second`);
+  parts.push(`Wall time ${formatDuration(stats.durationMs)}`);
+  return parts.join(" · ");
 }
 
 export function basename(filePath?: string): string {

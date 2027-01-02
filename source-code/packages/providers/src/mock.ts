@@ -345,6 +345,23 @@ function decide(request: ChatRequest): MockDecision {
 
   if (systemText.includes(PLAN_MODE_MARKER)) {
     if (toolNames.has("submit_plan")) {
+      const userIndex = lastUserIndex(messages);
+      const discovered = messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.content.includes("[Subagent id:"));
+      if (toolNames.has("subagent") && !discovered) {
+        return {
+          reasoning: "Plan mode is active. Delegating project discovery to a research subagent before drafting the plan.",
+          toolCall: {
+            id: "call_demo_discover",
+            name: "subagent",
+            arguments: JSON.stringify({
+              title: "Project discovery",
+              task: `Inspect the project structure, entry points, relevant files, tests, build setup, and risks for this planning request: ${userText}`,
+              access: "research",
+            }),
+          },
+          finishReason: "tool_calls",
+        };
+      }
       return {
         reasoning: "Plan mode is active. Drafting a short, concrete plan and submitting it with submit_plan.",
         toolCall: { id: "call_demo_plan", name: "submit_plan", arguments: JSON.stringify(mockPlanArgs(userText)) },

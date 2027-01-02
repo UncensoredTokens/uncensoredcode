@@ -2,9 +2,11 @@ export interface TuiTheme {
   color: boolean;
   bg?: string;
   bgPanel?: string;
+  bgSidebar?: string;
   bgElevated?: string;
   bgCode?: string;
   bgUser?: string;
+  bgUserCard?: string;
   userText?: string;
   bgComposer?: string;
   border?: string;
@@ -23,22 +25,29 @@ export interface TuiTheme {
   amber?: string;
   info?: string;
   reasoning?: string;
+  heading?: string;
+  codeInline?: string;
+  modeBuild?: string;
+  modePlan?: string;
+  modeSwarm?: string;
 }
 
 const LIGHT_PALETTE: Omit<TuiTheme, "color"> = {
-  bg: "#f5f6f8",
+  bg: "#f6f7f9",
   bgPanel: "#ffffff",
-  bgElevated: "#e9ebf0",
-  bgCode: "#f7f8fa",
+  bgSidebar: "#f0f2f6",
+  bgElevated: "#e9ecf2",
+  bgCode: "#eef0f5",
   bgUser: "#3b57c6",
-  userText: "#ffffff",
+  bgUserCard: "#eef0f5",
+  userText: "#14161c",
   bgComposer: "#ffffff",
-  border: "#d8dce3",
+  border: "#d5dae3",
   borderFocus: "#3b57c6",
-  borderSubtle: "#e5e7eb",
+  borderSubtle: "#e2e6ee",
   text: "#14161c",
-  textDim: "#5a6070",
-  textFaint: "#6b7183",
+  textDim: "#525868",
+  textFaint: "#6e7587",
   gold: "#3b57c6",
   goldBright: "#3249ae",
   goldDim: "#2a3e96",
@@ -46,25 +55,32 @@ const LIGHT_PALETTE: Omit<TuiTheme, "color"> = {
   leafDim: "#16653e",
   red: "#c43c42",
   rose: "#9e2a30",
-  amber: "#8a670f",
-  info: "#3f7e93",
+  amber: "#9a6700",
+  info: "#2a7691",
   reasoning: "#5a6070",
+  heading: "#3249ae",
+  codeInline: "#1e7f4e",
+  modeBuild: "#3b57c6",
+  modePlan: "#9a6700",
+  modeSwarm: "#1e7f4e",
 };
 
 const DARK_PALETTE: Omit<TuiTheme, "color"> = {
   bg: "#0a0b0e",
   bgPanel: "#101216",
-  bgElevated: "#1d2027",
+  bgSidebar: "#0e1014",
+  bgElevated: "#181b22",
   bgCode: "#0c0e12",
   bgUser: "#5570d2",
-  userText: "#ffffff",
-  bgComposer: "#101216",
+  bgUserCard: "#13161d",
+  userText: "#ecedf1",
+  bgComposer: "#13161d",
   border: "#252934",
   borderFocus: "#5570d2",
-  borderSubtle: "#1c1f26",
+  borderSubtle: "#1b1f27",
   text: "#ecedf1",
   textDim: "#9a9eaa",
-  textFaint: "#868b9a",
+  textFaint: "#6f7585",
   gold: "#5570d2",
   goldBright: "#9db2f7",
   goldDim: "#465fb9",
@@ -75,7 +91,19 @@ const DARK_PALETTE: Omit<TuiTheme, "color"> = {
   amber: "#d3a745",
   info: "#5c93a8",
   reasoning: "#9a9eaa",
+  heading: "#9db2f7",
+  codeInline: "#58be86",
+  modeBuild: "#5570d2",
+  modePlan: "#d3a745",
+  modeSwarm: "#58be86",
 };
+
+export function modeAccentColor(mode: "build" | "plan" | "swarm", colors: TuiTheme = theme): string | undefined {
+  if (!colors.color) return undefined;
+  if (mode === "plan") return colors.modePlan ?? colors.amber;
+  if (mode === "swarm") return colors.modeSwarm ?? colors.leaf;
+  return colors.modeBuild ?? colors.gold;
+}
 
 export type ThemeMode = "light" | "dark";
 

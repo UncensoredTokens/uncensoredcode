@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collectResearchSources, isThinkingLevel, PROVIDER_PRESETS } from "@uncensoredcode/protocol";
-import type { ModelInfo, ProviderPreset, ProviderSummary, SessionAccess, ThinkingSupport, UncensoredCodeCommandSpec, UpdateCheckResponse, UtEntitlements } from "@uncensoredcode/protocol";
+import { collectResearchSources, isPlanComplete, isThinkingLevel, PROVIDER_PRESETS } from "@uncensoredcode/protocol";
+import type { MessageImage, ModelInfo, ProviderPreset, ProviderSummary, ThinkingSupport, UncensoredCodeCommandSpec, UpdateCheckResponse, UtEntitlements } from "@uncensoredcode/protocol";
 import { AgentsDialog } from "./components/AgentsDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import type { PaletteMode } from "./components/CommandPalette";
@@ -13,7 +13,6 @@ import type { MascotState } from "./components/Mascot";
 import type { AgentTone } from "./components/RunningSprite";
 import { MissionPanel } from "./components/MissionPanel";
 import type { MissionTab } from "./components/MissionPanel";
-import { PermissionsDialog } from "./components/PermissionsDialog";
 import { ProviderDialog } from "./components/ProviderDialog";
 import { QueueDock } from "./components/QueueDock";
 import { Settings } from "./components/Settings";
@@ -36,10 +35,11 @@ import { useThinkingSupport } from "./hooks/useThinkingSupport";
 import { useUncensoredCode } from "./hooks/useUncensoredCode";
 import type { ToastKind } from "./hooks/useUncensoredCode";
 import { contextWindowFor, estimateContext } from "./lib/context";
+import { initCompletionSound } from "./lib/completionSound";
 import { cx, Spinner } from "./components/ui";
 
 const MISSION_TABS: readonly MissionTab[] = ["plan", "changes", "sources", "swarm", "context"];
-const SETTINGS_TABS: readonly SettingsTab[] = ["providers", "models", "general", "permissions", "appearance"];
+const SETTINGS_TABS: readonly SettingsTab[] = ["providers", "models", "general", "appearance"];
 const ANIMATION_LEVELS: readonly MotionSetting[] = ["full", "reduced", "off"];
 const ANIMATION_LABEL: Record<MotionSetting, string> = { full: "Full", reduced: "Reduced", off: "Off" };
 
@@ -78,6 +78,8 @@ export default function App() {
     applyTheme(themeMode);
   }, [themeMode]);
 
+  useEffect(() => initCompletionSound(), []);
+
   useEffect(() => {
     if (themeSyncedRef.current) return;
     if (state.config.theme === "light" || state.config.theme === "dark") {
@@ -103,7 +105,6 @@ export default function App() {
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [skillsCreating, setSkillsCreating] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
-  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [updateModal, setUpdateModal] = useState<UpdateCheckResponse | null>(null);
   const updateCheckedRef = useRef(false);
   const [folderPicker, setFolderPicker] = useState<{ initialPath?: string } | null>(null);
@@ -161,14 +162,22 @@ export default function App() {
   const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({ open: false, mode: "commands" });
   const [modelPickerRequest, setModelPickerRequest] = useState<{ nonce: number; query: string }>({ nonce: 0, query: "" });
   const [sidebarSearchNonce, setSidebarSearchNonce] = useState(0);
-  const [showReasoning, setShowReasoningState] = useState(() => readFlag("uncensoredcode.display.reasoning", true));
+  const [thinkingExpandedAll, setThinkingExpandedAll] = useState(false);
+  const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, boolean>>({});
   const [toolsExpanded, setToolsExpandedState] = useState(() => readFlag("uncensoredcode.display.tools", false));
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const onboardingRef = useRef({ provider: false, folder: false });
 
-  const setShowReasoning = useCallback((value: boolean) => {
-    setShowReasoningState(value);
-    writeFlag("uncensoredcode.display.reasoning", value);
+  const toggleThinking = useCallback((id: string) => {
+    setThinkingOverrides((previous) => ({
+      ...previous,
+      [id]: !(previous[id] ?? thinkingExpandedAll),
+    }));
+  }, [thinkingExpandedAll]);
+
+  const setAllThinkingExpanded = useCallback((value: boolean) => {
+    setThinkingExpandedAll(value);
+    setThinkingOverrides({});
   }, []);
 
   const setToolsExpanded = useCallback((value: boolean) => {
@@ -251,7 +260,9 @@ export default function App() {
     selectedProvider?.kind,
   );
 
-  const effectivePlan = session?.plan ?? null;
+  const effectivePlan = session?.plan && !isPlanComplete(session.plan) ? session.plan : null;
+  const planHistory = session?.planHistory ?? [];
+  const completedPlan = planHistory.length > 0 ? planHistory[planHistory.length - 1] : null;
 
   const contextWindow = contextWindowFor(state.modelInfo, selectedProviderId, selectedModelId);
   const context = useMemo(() => {
@@ -330,14 +341,12 @@ export default function App() {
   const handleAddProvider = useCallback((preset?: ProviderPreset) => {
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
     setSettingsOpen(false);
-    setPermissionsOpen(false);
     setProviderDialog({ provider: null, preset: preset ?? null });
   }, []);
 
   const handleEditProvider = useCallback((provider: ProviderSummary) => {
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
     setSettingsOpen(false);
-    setPermissionsOpen(false);
     setProviderDialog({ provider, preset: null });
   }, []);
 
@@ -387,28 +396,14 @@ export default function App() {
 
   const handleOpenSettings = useCallback((tab?: SettingsTab) => {
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
-    setPermissionsOpen(false);
     setSettingsTab(tab ?? "general");
     setSettingsOpen(true);
   }, []);
-
-  const openPermissions = useCallback(() => {
-    if (isNarrow) setSidebarOpen(false);
-    setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
-    setSettingsOpen(false);
-    setProviderDialog(null);
-    setGuideOpen(false);
-    setSkillsOpen(false);
-    setAgentsOpen(false);
-    setSessionDelete(null);
-    setPermissionsOpen(true);
-  }, [isNarrow]);
 
   const openGuide = useCallback(() => {
     if (isNarrow) setSidebarOpen(false);
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
     setSettingsOpen(false);
-    setPermissionsOpen(false);
     setProviderDialog(null);
     setSkillsOpen(false);
     setAgentsOpen(false);
@@ -421,8 +416,7 @@ export default function App() {
       if (isNarrow) setSidebarOpen(false);
       setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
       setSettingsOpen(false);
-      setPermissionsOpen(false);
-      setProviderDialog(null);
+        setProviderDialog(null);
       setGuideOpen(false);
       setAgentsOpen(false);
       setSessionDelete(null);
@@ -436,7 +430,6 @@ export default function App() {
     if (isNarrow) setSidebarOpen(false);
     setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
     setSettingsOpen(false);
-    setPermissionsOpen(false);
     setProviderDialog(null);
     setGuideOpen(false);
     setSkillsOpen(false);
@@ -449,8 +442,7 @@ export default function App() {
       if (isNarrow) setSidebarOpen(false);
       setPalette((prev) => (prev.open ? { open: false, mode: "commands" } : prev));
       setSettingsOpen(false);
-      setPermissionsOpen(false);
-      setProviderDialog(null);
+        setProviderDialog(null);
       setGuideOpen(false);
       setSkillsOpen(false);
       setAgentsOpen(false);
@@ -526,38 +518,6 @@ export default function App() {
             return true;
           }
           handleOpenSettings(wanted ? (wanted as SettingsTab) : "general");
-          return true;
-        }
-        case "permissions": {
-          const wanted = args.toLowerCase().replace(/^\//, "");
-          const next: SessionAccess | null = wanted === "ask" ? "ask" : wanted === "full" || wanted === "full-access" ? "full" : null;
-          if (!wanted) {
-            openPermissions();
-            return true;
-          }
-          if (!next) {
-            uncensoredcode.pushToast("warning", "Unknown access level", "Use /permissions, /permissions ask, or /permissions full.");
-            openPermissions();
-            return true;
-          }
-          if (!selectedId) {
-            uncensoredcode.pushToast("info", "No open session", "Open or start a session before changing its access.");
-            return true;
-          }
-          if (next === (session?.access === "full" ? "full" : "ask")) {
-            uncensoredcode.pushToast("info", next === "full" ? "Full Access is already on" : "Ask mode is already on", "Use /permissions to review session grants.");
-            return true;
-          }
-          const ok = await uncensoredcode.setSessionAccess({ access: next });
-          if (ok) {
-            uncensoredcode.pushToast(
-              "success",
-              next === "full" ? "Full Access on" : "Ask mode on",
-              next === "full"
-                ? "Commands, edits, and writes run without asking for the rest of this session."
-                : "Edits and commands will pause for approval again unless a session grant applies.",
-            );
-          }
           return true;
         }
         case "new":
@@ -785,13 +745,28 @@ export default function App() {
           return true;
         }
         case "reasoning": {
-          const next = !showReasoning;
-          setShowReasoning(next);
+          const next = !thinkingExpandedAll;
+          setAllThinkingExpanded(next);
           uncensoredcode.pushToast(
             "info",
-            next ? "Reasoning shown" : "Reasoning hidden",
-            next ? "Model reasoning blocks are visible again." : "Model reasoning blocks are hidden across all messages.",
+            next ? "Thinking expanded" : "Thinking collapsed",
+            next ? "Every thinking block is expanded; click one to collapse it." : "Thinking blocks are collapsed; click one to read its full thinking.",
           );
+          return true;
+        }
+        case "sound": {
+          const wanted = args.trim().toLowerCase();
+          const current = state.config.completionSound !== false;
+          let next: boolean;
+          if (!wanted) next = !current;
+          else if (wanted === "on" || wanted === "true" || wanted === "1") next = true;
+          else if (wanted === "off" || wanted === "false" || wanted === "0") next = false;
+          else {
+            uncensoredcode.pushToast("warning", "Unknown sound setting", "Use /sound, /sound on, or /sound off.");
+            return false;
+          }
+          const ok = await uncensoredcode.updateConfig({ completionSound: next });
+          if (ok) uncensoredcode.pushToast("success", `Completion sound ${next ? "on" : "off"}`, "Plays a soft bass thump when a run finishes successfully.");
           return true;
         }
         case "details": {
@@ -868,18 +843,17 @@ export default function App() {
       motionPref,
       themeMode,
       openAgents,
-      openPermissions,
       openSessionDelete,
       openSkills,
       running,
       selectedId,
       session,
+      setAllThinkingExpanded,
       setMotionPref,
       setThemeMode,
-      setShowReasoning,
       setSidebarCollapsed,
       setToolsExpanded,
-      showReasoning,
+      thinkingExpandedAll,
       uncensoredcode,
       state.approvals,
       state.approvalStates,
@@ -925,11 +899,11 @@ export default function App() {
   );
 
   const handleSend = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, images?: MessageImage[]): Promise<boolean> => {
       if (selectedId && (running || waiting)) {
-        return uncensoredcode.enqueue(text);
+        return uncensoredcode.enqueue(text, images);
       }
-      return uncensoredcode.send(text);
+      return uncensoredcode.send(text, images);
     },
     [running, selectedId, uncensoredcode, waiting],
   );
@@ -945,7 +919,7 @@ export default function App() {
       const mod = event.metaKey || event.ctrlKey;
       if (!mod) return;
       const key = event.key.toLowerCase();
-      const overlayOpen = settingsOpen || skillsOpen || agentsOpen || permissionsOpen || guideOpen || Boolean(sessionDelete) || Boolean(providerDialog) || Boolean(folderPicker);
+      const overlayOpen = settingsOpen || skillsOpen || agentsOpen || guideOpen || Boolean(sessionDelete) || Boolean(providerDialog) || Boolean(folderPicker);
       if (key === "k") {
         if (overlayOpen) return;
         event.preventDefault();
@@ -964,11 +938,11 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [agentsOpen, folderPicker, guideOpen, handleNewChat, openGuide, permissionsOpen, providerDialog, sessionDelete, settingsOpen, skillsOpen]);
+  }, [agentsOpen, folderPicker, guideOpen, handleNewChat, openGuide, providerDialog, sessionDelete, settingsOpen, skillsOpen]);
 
   useEffect(() => {
     if (state.phase !== "online") return;
-    const overlayOpen = providerDialog || settingsOpen || skillsOpen || agentsOpen || permissionsOpen || guideOpen || folderPicker || palette.open;
+    const overlayOpen = providerDialog || settingsOpen || skillsOpen || agentsOpen || guideOpen || folderPicker || palette.open;
     if (state.providers.length === 0) {
       if (onboardingRef.current.provider || overlayOpen) return;
       onboardingRef.current.provider = true;
@@ -983,7 +957,6 @@ export default function App() {
     folderPicker,
     guideOpen,
     palette.open,
-    permissionsOpen,
     providerDialog,
     selectedId,
     settingsOpen,
@@ -1048,7 +1021,7 @@ export default function App() {
           "app-shell",
           sidebarClassCollapsed && "sidebar-collapsed",
           missionOpen && !isCompactMission && "mission-open",
-          (settingsOpen || guideOpen || skillsOpen || agentsOpen || permissionsOpen || Boolean(sessionDelete) || Boolean(providerDialog) || Boolean(folderPicker) || palette.open) && "has-overlay",
+          (settingsOpen || guideOpen || skillsOpen || agentsOpen || Boolean(sessionDelete) || Boolean(providerDialog) || Boolean(folderPicker) || palette.open) && "has-overlay",
         )}
         data-sidebar={isNarrow && sidebarOpen ? "open" : "closed"}
       >
@@ -1097,7 +1070,7 @@ export default function App() {
             onToggleMission={toggleMission}
             panelTab={missionTab}
             onOpenPanel={(tab) => openMission(tab)}
-            hasPlan={Boolean(effectivePlan)}
+            hasPlan={Boolean(effectivePlan || completedPlan)}
             changesCount={sessionChanges.changes?.files.length ?? 0}
             sourcesCount={sources.length}
           />
@@ -1112,17 +1085,18 @@ export default function App() {
                 selectedId={selectedId}
                 approvals={state.approvals}
                 approvalStates={state.approvalStates}
-                mode={mode}
                 providers={state.providers}
                 workspace={workspace}
                 modelLabel={modelLabel}
                 tone={agentTone}
                 onChooseWorkspace={openFolderPicker}
                 plan={effectivePlan}
-                showReasoning={showReasoning}
+                planHistory={planHistory}
+                thinkingExpandedAll={thinkingExpandedAll}
+                thinkingOverrides={thinkingOverrides}
+                onToggleThinking={toggleThinking}
                 toolsExpanded={toolsExpanded}
                 onApprovalDecision={(approvalId, decision) => void uncensoredcode.submitApproval(approvalId, decision)}
-                onFullAccess={() => void uncensoredcode.setSessionAccess({ access: "full" }).then((ok) => ok && uncensoredcode.pushToast("success", "Full Access on", "This session now runs commands, edits, and writes without asking."))}
                 onOpenPlan={() => openMission("plan")}
                 onOpenSwarm={() => openMission("swarm")}
                 onOpenAgents={openAgents}
@@ -1224,8 +1198,6 @@ export default function App() {
                 onManageProviders={() => handleOpenSettings("providers")}
                 modelPickerRequest={modelPickerRequest}
                 onAddProvider={() => handleAddProvider()}
-                access={session?.access === "full" ? "full" : "ask"}
-                onOpenAccess={openPermissions}
                 inputRef={composerRef}
               />
 
@@ -1244,6 +1216,7 @@ export default function App() {
               onTab={setMissionTab}
               onClose={closeMission}
               plan={effectivePlan}
+              completedPlan={completedPlan}
               hasSession={Boolean(selectedId)}
               swarm={session?.swarm ?? summary?.swarm ?? null}
               contextPercent={context.percent}
@@ -1300,17 +1273,6 @@ export default function App() {
           onCancel={uncensoredcode.cancelSubagent}
           onRetry={uncensoredcode.retrySubagent}
           onToast={toastBridge}
-        />
-
-        <PermissionsDialog
-          open={permissionsOpen}
-          session={session}
-          permissions={state.config.permissions}
-          onClose={() => setPermissionsOpen(false)}
-          onSetAccess={(access) => uncensoredcode.setSessionAccess({ access })}
-          onSetApprovedTools={(approvedTools) => uncensoredcode.setSessionAccess({ approvedTools })}
-          onSetOutsideDirectories={(outsideDirectories) => uncensoredcode.setSessionAccess({ outsideDirectories })}
-          onOpenSettings={() => handleOpenSettings("permissions")}
         />
 
         <FolderPicker

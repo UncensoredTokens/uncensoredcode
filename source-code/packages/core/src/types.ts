@@ -80,6 +80,8 @@ export interface UpdateProviderInput {
 export interface UpdateConfigInput {
   defaultProviderId?: string;
   defaultModelId?: string;
+  theme?: "light" | "dark";
+  completionSound?: boolean;
   permissions?: Partial<ProviderPermissions>;
   compaction?: Partial<CompactionConfig>;
   swarmConcurrency?: number;
@@ -124,6 +126,9 @@ export interface UndoneRecord {
   afterSha: string;
   undoneAt: string;
   compactedUpTo: number;
+  planState?: boolean;
+  plan?: Plan;
+  planHistory?: Plan[];
 }
 
 export interface SessionRecord {
@@ -139,6 +144,7 @@ export interface SessionRecord {
   updatedAt: string;
   messages: Message[];
   plan?: Plan;
+  planHistory?: Plan[];
   usage: Usage;
   contextTokens: number;
   swarm?: SwarmState;

@@ -11,14 +11,13 @@ function planTaskColor(status: TaskStatus): string | undefined {
   return theme.textFaint;
 }
 
-export function PlanPanel({ plan, width, viewportHeight }: { plan: Plan; width: number; viewportHeight: number }) {
+export function PlanPanel({ plan, completed = false, width, viewportHeight }: { plan: Plan; completed?: boolean; width: number; viewportHeight: number }) {
   const done = plan.tasks.filter((task) => task.status === "done").length;
   const summary = plan.summary.trim();
   const extraLines = summary ? 2 : 0;
   const maxTasks = Math.max(1, Math.min(plan.tasks.length, Math.max(1, Math.min(5, viewportHeight - 14 - extraLines))));
   const shown = plan.tasks.slice(0, maxTasks);
   const hidden = plan.tasks.length - shown.length;
-  const complete = plan.tasks.length > 0 && done === plan.tasks.length;
   const goalMax = Math.max(16, width - 38);
   const summaryMax = Math.max(64, Math.min(220, width * 2 - 8));
   return (
@@ -26,16 +25,17 @@ export function PlanPanel({ plan, width, viewportHeight }: { plan: Plan; width: 
       style={{
         flexDirection: "column",
         flexShrink: 0,
+        marginX: 1,
         backgroundColor: theme.bgPanel,
-        border: ["top"],
-        borderColor: theme.border,
-        paddingX: 1,
+        border: ["left"],
+        borderColor: completed ? theme.leaf : theme.amber,
+        paddingX: 2,
       }}
     >
       <box style={{ flexDirection: "row", justifyContent: "space-between" }}>
         <text>
           <span fg={theme.textDim} attributes={TextAttributes.BOLD}>
-            ◆ CURRENT PLAN
+            {completed ? "◆ LAST PLAN" : "◆ CURRENT PLAN"}
           </span>
           <span fg={theme.textFaint}> · </span>
           <span fg={theme.text} attributes={TextAttributes.BOLD}>
@@ -47,8 +47,8 @@ export function PlanPanel({ plan, width, viewportHeight }: { plan: Plan; width: 
             {done}/{plan.tasks.length}
           </span>
           <span fg={theme.textFaint}> · </span>
-          <span fg={complete ? theme.leaf : theme.goldBright} attributes={TextAttributes.BOLD}>
-            {complete ? "complete" : "in progress"}
+          <span fg={completed ? theme.leaf : theme.goldBright} attributes={TextAttributes.BOLD}>
+            {completed ? "completed" : "in progress"}
           </span>
         </text>
       </box>
@@ -85,7 +85,7 @@ export function PlanPanel({ plan, width, viewportHeight }: { plan: Plan; width: 
             {" · "}
           </>
         ) : null}
-        /plan to revise · /build to implement
+        {completed ? "plan complete · /plan to start a new plan" : "/plan to revise · /build to implement"}
       </text>
     </box>
   );

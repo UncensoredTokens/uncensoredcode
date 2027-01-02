@@ -48,7 +48,7 @@ export function QueueDock({ queue, waitingForApproval, width, maxRows = 4 }: Que
   const activeCount = active.length;
   const sentCount = finished.filter((item) => item.status === "sent").length;
   return (
-    <box style={{ marginX: 1, paddingLeft: 1, border: ["left"], borderColor: theme.gold, flexDirection: "column", flexShrink: 0 }}>
+    <box style={{ marginX: 1, paddingX: 2, backgroundColor: theme.bgPanel, border: ["left"], borderColor: theme.gold, flexDirection: "column", flexShrink: 0 }}>
       <text fg={theme.textDim} wrapMode="none">
         <span fg={theme.goldBright} attributes={TextAttributes.BOLD}>
           queue

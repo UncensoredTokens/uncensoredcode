@@ -1002,6 +1002,7 @@ html[data-motion="reduced"] .spin {
 }
 
 html[data-motion="reduced"] .thinking-dots i,
+html[data-motion="reduced"] .thinking-cue i,
 html[data-motion="reduced"] .waiting-dots i,
 html[data-motion="reduced"] .status-pill.status-running .status-pill-dot,
 html[data-motion="reduced"] .session-status-dot.status-running,

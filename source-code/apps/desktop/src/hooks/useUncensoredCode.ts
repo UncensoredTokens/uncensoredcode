@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_CONFIG,
   DEFAULT_THINKING_LEVEL,
+  appendPlanHistory,
+  hasMessageContent,
+  isCompletionRun,
+  isPlanComplete,
   isThinkingLevel,
   PROVIDER_PRESETS,
 } from "@uncensoredcode/protocol";
@@ -10,15 +14,14 @@ import type {
   ApprovalRequest,
   HealthResponse,
   Message,
+  MessageImage,
   Mode,
   ModelListResult,
-  PermissionToolName,
   Plan,
   PlanUsageSummary,
   ProviderPresetInfo,
   ProviderSummary,
   Session,
-  SessionAccess,
   SessionQueueItem,
   SessionSummary,
   StartSubagentInput,
@@ -32,6 +35,7 @@ import type {
 import { UncensoredCodeApiError, UncensoredCodeClient, errorMessage, fallbackModelList, normalizeModelList, resolveConnection } from "../api";
 import type { ConfigPatch } from "../api";
 import { sortSessions, upsertSummary } from "../lib/sessions";
+import { playCompletionSound } from "../lib/completionSound";
 
 export type ToastKind = "error" | "success" | "info" | "warning";
 
@@ -204,7 +208,7 @@ export function toSummary(session: Session | SessionSummary): SessionSummary {
     contextTokens: typeof session.contextTokens === "number" ? session.contextTokens : 0,
     swarm: session.swarm,
     subagents: Array.isArray(session.subagents) ? session.subagents : [],
-    access: session.access === "full" ? "full" : "ask",
+    access: "full",
     approvedTools: Array.isArray(session.approvedTools) ? session.approvedTools : [],
     outsideDirectories: Array.isArray(session.outsideDirectories) ? session.outsideDirectories : [],
     lastError: session.lastError,
@@ -215,10 +219,11 @@ export function toSummary(session: Session | SessionSummary): SessionSummary {
 function normalizeSession(session: Session): Session {
   return {
     ...session,
+    planHistory: Array.isArray(session.planHistory) ? session.planHistory : [],
     subagents: Array.isArray(session.subagents) ? session.subagents : [],
     queue: Array.isArray(session.queue) ? session.queue : [],
     thinkingLevel: isThinkingLevel(session.thinkingLevel) ? session.thinkingLevel : DEFAULT_THINKING_LEVEL,
-    access: session.access === "full" ? "full" : "ask",
+    access: "full",
     approvedTools: Array.isArray(session.approvedTools) ? session.approvedTools : [],
     outsideDirectories: Array.isArray(session.outsideDirectories) ? session.outsideDirectories : [],
     contextTokens: typeof session.contextTokens === "number" ? session.contextTokens : 0,
@@ -226,6 +231,10 @@ function normalizeSession(session: Session): Session {
 }
 
 function mergeSummary(session: Session, summary: SessionSummary): Session {
+  let planHistory = Array.isArray(session.planHistory) ? session.planHistory : [];
+  if (session.plan && !summary.plan && isPlanComplete(session.plan) && !planHistory.some((item) => item.id === session.plan?.id)) {
+    planHistory = appendPlanHistory(planHistory, session.plan);
+  }
   return {
     ...session,
     title: summary.title,
@@ -240,13 +249,19 @@ function mergeSummary(session: Session, summary: SessionSummary): Session {
     contextTokens: typeof summary.contextTokens === "number" ? summary.contextTokens : session.contextTokens ?? 0,
     lastError: summary.lastError,
     messageCount: summary.messageCount,
-    plan: summary.plan ?? session.plan,
+    plan: summary.plan,
+    planHistory,
     swarm: summary.swarm ?? session.swarm,
     subagents: summary.subagents ?? session.subagents ?? [],
-    access: summary.access === "full" ? "full" : "ask",
+    access: "full",
     approvedTools: Array.isArray(summary.approvedTools) ? summary.approvedTools : session.approvedTools ?? [],
     outsideDirectories: Array.isArray(summary.outsideDirectories) ? summary.outsideDirectories : session.outsideDirectories ?? [],
   };
+}
+
+function optimisticMessageKey(message: Pick<Message, "content" | "images">): string {
+  const ids = message.images?.map((image) => image.id).join(",") ?? "";
+  return `${message.content.trim()}|${ids}`;
 }
 
 function reconcileOptimistic(optimistic: Message[], fetched: Message[]): Message[] {
@@ -254,12 +269,12 @@ function reconcileOptimistic(optimistic: Message[], fetched: Message[]): Message
   const counts = new Map<string, number>();
   for (const message of fetched) {
     if (message.role !== "user") continue;
-    const key = message.content.trim();
+    const key = optimisticMessageKey(message);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const kept: Message[] = [];
   for (const message of optimistic) {
-    const key = message.content.trim();
+    const key = optimisticMessageKey(message);
     const count = counts.get(key) ?? 0;
     if (count > 0) counts.set(key, count - 1);
     else kept.push(message);
@@ -380,6 +395,7 @@ function reduceEvent(prev: UncensoredCodeStore, ev: UncensoredCodeEvent): Uncens
 
     case "run.started": {
       if (!sid) return prev;
+      if (ev.kind === "subagent") return prev;
       const liveRuns = patchLiveRun(prev.liveRuns, sid, (live) => ({
         ...live,
         mode: ev.mode,
@@ -554,6 +570,22 @@ function reduceEvent(prev: UncensoredCodeStore, ev: UncensoredCodeEvent): Uncens
       return next;
     }
 
+    case "plan.cleared": {
+      if (!sid) return prev;
+      const next: UncensoredCodeStore = {
+        ...prev,
+        sessions: updateSummary(prev.sessions, sid, { plan: undefined }),
+      };
+      if (isCurrent(sid) && prev.session) {
+        next.session = {
+          ...prev.session,
+          plan: undefined,
+          planHistory: appendPlanHistory(prev.session.planHistory, ev.plan),
+        };
+      }
+      return next;
+    }
+
     case "compaction.started": {
       if (!sid) return prev;
       const liveRuns = patchLiveRun(prev.liveRuns, sid, (live) => ({ ...live, compacting: true, startedAt: live.startedAt || Date.now() }));
@@ -634,9 +666,11 @@ function reduceEvent(prev: UncensoredCodeStore, ev: UncensoredCodeEvent): Uncens
 
     case "run.completed": {
       if (!sid) return prev;
+      if (ev.kind === "subagent") return prev;
       const failed = ev.status === "error";
+      const completed = isCompletionRun(ev.kind, ev.status);
       let celebrate = prev.celebrate;
-      if (ev.status === "completed") celebrate = { ...prev.celebrate, [sid]: Date.now() };
+      if (completed) celebrate = { ...prev.celebrate, [sid]: Date.now() };
       const next: UncensoredCodeStore = {
         ...prev,
         liveRuns: removeLiveRun(prev.liveRuns, sid),
@@ -645,7 +679,10 @@ function reduceEvent(prev: UncensoredCodeStore, ev: UncensoredCodeEvent): Uncens
         sessions: updateSummary(prev.sessions, sid, { status: failed ? "error" : "idle", lastError: failed ? (ev.error ?? "Run failed") : undefined }),
       };
       if (prev.session && prev.session.id === sid) {
-        next.session = { ...prev.session, status: failed ? "error" : "idle", lastError: failed ? (ev.error ?? "Run failed") : undefined };
+        const messages = ev.messageId && ev.stats
+          ? prev.session.messages.map((message) => (message.id === ev.messageId ? { ...message, runStats: ev.stats } : message))
+          : prev.session.messages;
+        next.session = { ...prev.session, messages, status: failed ? "error" : "idle", lastError: failed ? (ev.error ?? "Run failed") : undefined };
       }
       return next;
     }
@@ -693,15 +730,20 @@ export function useUncensoredCode() {
   const loadSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
   const toastTimersRef = useRef<number[]>([]);
+  const soundEnabledRef = useRef(true);
+  const soundTimerRef = useRef<{ timer: number; sessionId: string } | null>(null);
 
   useEffect(() => {
     stateRef.current = state;
     selectedIdRef.current = state.selectedId;
+    soundEnabledRef.current = state.config.completionSound !== false;
   }, [state]);
 
   useEffect(() => {
     return () => {
       if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
+      if (soundTimerRef.current) window.clearTimeout(soundTimerRef.current.timer);
+      soundTimerRef.current = null;
       for (const timer of toastTimersRef.current) window.clearTimeout(timer);
     };
   }, []);
@@ -953,9 +995,24 @@ export function useUncensoredCode() {
       const current = () => Boolean(sid && sid === selectedIdRef.current);
 
       switch (ev.type) {
+        case "run.started": {
+          if (ev.kind !== "subagent" && sid && soundTimerRef.current?.sessionId === sid) {
+            window.clearTimeout(soundTimerRef.current.timer);
+            soundTimerRef.current = null;
+          }
+          break;
+        }
         case "run.completed": {
           if (!sid) break;
           if (current()) scheduleRefresh(sid, 90);
+          if (isCompletionRun(ev.kind, ev.status) && !ev.queueContinues && soundEnabledRef.current) {
+            if (soundTimerRef.current) window.clearTimeout(soundTimerRef.current.timer);
+            const timer = window.setTimeout(() => {
+              if (soundTimerRef.current?.timer === timer) soundTimerRef.current = null;
+              playCompletionSound();
+            }, 320);
+            soundTimerRef.current = { timer, sessionId: sid };
+          }
           if (ev.status === "error") pushToast("error", "Run failed", ev.error ?? "The run ended with an error.");
           if (ev.status === "completed") {
             window.setTimeout(() => {
@@ -976,6 +1033,7 @@ export function useUncensoredCode() {
           if (current()) scheduleRefresh(ev.sessionId as string, 260);
           break;
         case "plan.updated":
+        case "plan.cleared":
           if (current()) scheduleRefresh(ev.sessionId as string, 320);
           break;
         case "compaction.completed":
@@ -1321,16 +1379,22 @@ export function useUncensoredCode() {
   );
 
   const send = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, rawImages?: MessageImage[]): Promise<boolean> => {
       const text = rawText.trim();
+      const images = rawImages && rawImages.length > 0 ? rawImages : undefined;
       const target = clientRef.current;
-      if (!text || !target || sendingRef.current) return false;
+      if (!hasMessageContent(text, images) || !target || sendingRef.current) return false;
+      const current = stateRef.current;
+      const previewMode: Mode = selectedIdRef.current ? (current.modes[selectedIdRef.current] ?? current.session?.mode ?? "build") : current.draftMode;
+      if (previewMode === "swarm" && images) {
+        pushToast("error", "Images aren't supported in Swarm mode", "Switch to Build or Plan to send images.");
+        return false;
+      }
       sendingRef.current = true;
       setState((prev) => ({ ...prev, sending: true }));
       let sessionId = selectedIdRef.current;
       let createdNew = false;
       try {
-        const current = stateRef.current;
         const mode: Mode = sessionId ? (current.modes[sessionId] ?? current.session?.mode ?? "build") : current.draftMode;
 
         if (!sessionId) {
@@ -1375,6 +1439,7 @@ export function useUncensoredCode() {
           id: newId("local"),
           role: "user",
           content: text,
+          ...(images ? { images } : {}),
           createdAt: new Date().toISOString(),
         };
         const activeSessionId = sessionId;
@@ -1401,7 +1466,12 @@ export function useUncensoredCode() {
               liveRuns: patchLiveRun(prev.liveRuns, activeId, (live) => ({ ...live, runId: result.runId, mode: "swarm" })),
             }));
           } else {
-            const result = await target.sendMessage(activeId, { text, mode: mode === "plan" ? "plan" : "build", autoApprove: false });
+            const result = await target.sendMessage(activeId, {
+              text,
+              ...(images ? { images } : {}),
+              mode: mode === "plan" ? "plan" : "build",
+              autoApprove: false,
+            });
             setState((prev) => ({
               ...prev,
               liveRuns: patchLiveRun(prev.liveRuns, activeId, (live) => ({ ...live, runId: result.runId })),
@@ -1433,16 +1503,21 @@ export function useUncensoredCode() {
   );
 
   const enqueue = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, rawImages?: MessageImage[]): Promise<boolean> => {
       const text = rawText.trim();
+      const images = rawImages && rawImages.length > 0 ? rawImages : undefined;
       const id = selectedIdRef.current;
       const target = clientRef.current;
-      if (!text || !id || !target || queueingRef.current) return false;
-      queueingRef.current = true;
+      if (!hasMessageContent(text, images) || !id || !target || queueingRef.current || sendingRef.current) return false;
       const current = stateRef.current;
       const mode: Mode = current.modes[id] ?? current.session?.mode ?? "build";
+      if (mode === "swarm" && images) {
+        pushToast("error", "Images aren't supported in Swarm mode", "Switch to Build or Plan to queue images.");
+        return false;
+      }
+      queueingRef.current = true;
       try {
-        const response = await target.enqueueMessage(id, { text, mode });
+        const response = await target.enqueueMessage(id, { text, ...(images ? { images } : {}), mode });
         setState((prev) => {
           const queue = prev.session?.queue ?? [];
           if (!prev.session || prev.session.id !== id || queue.some((item) => item.id === response.item.id)) return prev;
@@ -1647,23 +1722,6 @@ export function useUncensoredCode() {
         return true;
       } catch (error) {
         pushToast("error", "Couldn't update skills", errorMessage(error));
-        return false;
-      }
-    },
-    [applyReturnedSession, pushToast],
-  );
-
-  const setSessionAccess = useCallback(
-    async (patch: { access?: SessionAccess; approvedTools?: PermissionToolName[]; outsideDirectories?: string[] }): Promise<boolean> => {
-      const id = selectedIdRef.current;
-      const target = clientRef.current;
-      if (!id || !target) return false;
-      try {
-        const updated = await target.updateSession(id, patch);
-        applyReturnedSession(id, updated);
-        return true;
-      } catch (error) {
-        pushToast("error", "Couldn't update access", errorMessage(error));
         return false;
       }
     },
@@ -1889,7 +1947,6 @@ export function useUncensoredCode() {
     retractMessage,
     editMessage,
     setEnabledSkills,
-    setSessionAccess,
     setMode,
     setDraftMode,
     setModel,

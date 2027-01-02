@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>A free, open-source, zero-telemetry coding agent for your terminal and desktop.</strong><br/>
-  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.7 (Stable)</strong>
+  Built by <a href="https://uncensoredtokens.com">UncensoredTokens.com</a> · <a href="https://uncensoredcode.com">uncensoredcode.com</a> · Licensed under <a href="LICENSE">Apache-2.0</a> · <strong>Current release: v1.0.8 (Stable)</strong>
 </p>
 
 > **One engine. Two first-class clients. 35+ model providers. Zero telemetry.**
@@ -19,19 +19,19 @@ UncensoredCode is a high-craft coding agent designed for developers who want spe
 No account required. No tracking. Bring your own API key, sign in with your ChatGPT Plus/Pro plan, or point it at a local model server with zero keys.
 
 <p align="center">
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/UncensoredCode_1.0.7_x64-setup.exe">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/UncensoredCode_1.0.8_x64-setup.exe">
     <img src="assets/dl-win-desktop.svg" alt="Download Windows Desktop (.exe)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/uncensoredcode-cli-v1.0.7-windows-x64.zip">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/uncensoredcode-cli-v1.0.8-windows-x64.zip">
     <img src="assets/dl-win-cli.svg" alt="Download Windows CLI (.zip)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/UncensoredCode-CLI-1.0.7-linux-x64.run">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/UncensoredCode-CLI-1.0.8-linux-x64.run">
     <img src="assets/dl-linux-run.svg" alt="Download Linux CLI (.run)" width="196" />
   </a>
   &nbsp;
-  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/uncensoredcode-cli-v1.0.7-linux-x64.tar.gz">
+  <a href="https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/uncensoredcode-cli-v1.0.8-linux-x64.tar.gz">
     <img src="assets/dl-linux-tar.svg" alt="Download Linux CLI (.tar.gz)" width="196" />
   </a>
 </p>
@@ -41,9 +41,9 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 ## Why UncensoredCode?
 
 - **Built like a real developer tool, not an AI demo** — calm, high-contrast **UncensoredTokens Light** default theme (`#F5F6F8` / `#FFFFFF` / `#3B57C6`) with instant **`/theme`** switching to **UncensoredTokens Dark** (`#0A0B0E` / `#101216` / `#5570D2`), crisp typography (`Inter` + `JetBrains Mono`), clean user-vs-AI separation, and zero visual clutter.
-- **No hidden terminals or noisy UI** — headless daemon spawns every `git` command with `windowsHide: true`, shell commands stream live output while they run, stopped runs keep their work log expanded under a clear `{model} is Stopped` divider, and collapsible tool logs / plan risks keep long sessions readable.
-- **Actually safe to run on real repositories** — shadow Git checkpoints let you **Undo / Redo** every run even in non-git folders, explicit **Ask / Full Access** permissions guard file edits and shell commands, outside-workspace access asks once per folder, and `web_fetch` blocks localhost/private networks.
-- **Tested and hardened** — verified across **419 passing automated tests (5,290+ assertions)** covering provider streaming, agent loops, approvals, compaction, checkpoints, subagents, queues, swarms, persistent shell sessions, daemon auth/SSE, and TUI rendering.
+- **No hidden terminals or noisy UI** — headless daemon spawns every `git` command with `windowsHide: true`, shell commands stream live output while they run, thinking stays collapsed behind a compact animated header until you expand it, stopped runs keep their work log expanded under a clear `{model} is Stopped` divider, and collapsible tool logs / plan risks keep long sessions readable.
+- **Actually safe to run on real repositories** — shadow Git checkpoints let you **Undo / Redo** every run even in non-git folders, sessions run with **Full Access** by default, and `web_fetch` blocks localhost/private networks.
+- **Tested and hardened** — verified across **469 passing automated tests (5,519 assertions)** covering provider streaming, agent loops, plan lifecycle, compaction, checkpoints, subagents, queues, swarms, background jobs, persistent shell sessions, completion stats, daemon auth/SSE, and TUI rendering.
 
 ---
 
@@ -54,23 +54,23 @@ No account required. No tracking. Bring your own API key, sign in with your Chat
 ├── LICENSE                # Apache-2.0 license
 ├── assets/                # Blue mascot logo (PNG/SVG) and social preview banner
 ├── source-code/           # Complete monorepo source (Bun + TypeScript + Tauri 2)
-└── Releases (v1.0.7)      # Prebuilt CLI & Desktop installers attached as release assets
+└── Releases (v1.0.8)      # Prebuilt CLI & Desktop installers attached as release assets
 ```
 
 ---
 
-## Download & Install (Stable v1.0.7)
+## Download & Install (Stable v1.0.8)
 
-Prebuilt releases are attached to the [**v1.0.7 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.7). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
+Prebuilt releases are attached to the [**v1.0.8 GitHub Release**](https://github.com/UncensoredTokens/uncensoredcode/releases/tag/v1.0.8). **Every CLI archive bundles its own `uncensoredcode-daemon` binary**, and the desktop installer bundles it as a Tauri sidecar — no separate Bun install or daemon setup required.
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows Desktop** | [`UncensoredCode_1.0.7_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/UncensoredCode_1.0.7_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
-| **Windows CLI** | [`uncensoredcode-cli-v1.0.7-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/uncensoredcode-cli-v1.0.7-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
-| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.7-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/uncensoredcode-cli-v1.0.7-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
-| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.7-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.7/UncensoredCode-CLI-1.0.7-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.7-linux-x64.run` (supports `--dir`) |
+| **Windows Desktop** | [`UncensoredCode_1.0.8_x64-setup.exe`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/UncensoredCode_1.0.8_x64-setup.exe) | NSIS installer (~61.4 MiB) with bundled daemon sidecar |
+| **Windows CLI** | [`uncensoredcode-cli-v1.0.8-windows-x64.zip`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/uncensoredcode-cli-v1.0.8-windows-x64.zip) | Extract and run `install.cmd` (no admin required); adds `uncensoredcode` & `uc` to user PATH |
+| **Linux CLI (archive)** | [`uncensoredcode-cli-v1.0.8-linux-x64.tar.gz`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/uncensoredcode-cli-v1.0.8-linux-x64.tar.gz) | Extract and run `chmod +x install.sh && ./install.sh` (installs to `~/.local/bin`) |
+| **Linux CLI (self-extracting)** | [`UncensoredCode-CLI-1.0.8-linux-x64.run`](https://github.com/UncensoredTokens/uncensoredcode/releases/download/v1.0.8/UncensoredCode-CLI-1.0.8-linux-x64.run) | Run `chmod +x` then `./UncensoredCode-CLI-1.0.8-linux-x64.run` (supports `--dir`) |
 
-> **Note:** Local Windows installers in v1.0.7 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
+> **Note:** Local Windows installers in v1.0.8 are unsigned. Tagged GitHub Actions releases (`v*`) sign binaries automatically when Azure Artifact Signing or `signtool` secrets are configured.
 
 ---
 
@@ -85,27 +85,29 @@ Prebuilt releases are attached to the [**v1.0.7 GitHub Release**](https://github
 - **Per-Session Thinking Depth** — `Off · Low · Medium · High` mapped natively per provider API with automatic fallback if a model rejects a level.
 
 ### Agentic Coding & Workflows
-- **Build, Plan & Swarm Modes** — Plan mode inspects your repo with OWASP Top 10:2025 risk checks and produces structured plans without blocking on fake approval gates; Build mode implements with verifier checks; Swarm mode splits big tasks across parallel isolated Git worktrees (or shadow repos for non-git/dirty folders) and merges clean results while surfacing conflicts honestly.
+- **Build, Plan & Swarm Modes** — Plan mode delegates project discovery to research subagents and produces structured plans with OWASP Top 10:2025 risk checks; a completed plan clears itself once every task is done. Build mode implements with verifier checks; Swarm mode splits big tasks across parallel isolated Git worktrees (or shadow repos for non-git/dirty folders) and merges clean results while surfacing conflicts honestly.
 - **Parallel Subagents (`/agents`)** — delegate read-only research, verification, or workspace editing tasks with isolated transcripts; active agents stay visible inline while finished agents fold into expandable history summaries with their latest result.
-- **Fast Persistent Shell & Parallel Tools** — on Windows, commands run in a warm persistent Windows PowerShell session (quoting-safe for connection strings and query parameters, no per-command `cmd.exe` spawn); independent read-only tool calls run concurrently and long commands stream live output.
-- **Live Plan Checklists** — plan cards stay next to the work with tasks checking off live as the agent updates them; each update shows the task title, new status, and notes describing what changed and what was verified.
+- **Fast Persistent Shell, Background Jobs & Parallel Tools** — on Windows, commands run in a warm persistent Windows PowerShell session (quoting-safe for connection strings and query parameters, no per-command `cmd.exe` spawn); long commands can be offloaded with `bash background: true` and managed with `bash_job` while the main agent keeps working; independent read-only tool calls run concurrently and stream live output.
+- **Live Plan Checklists** — plan cards stay next to the work with tasks checking off live as the agent updates them; each update shows the task title, new status, and notes describing what changed and what was verified. When the final task is marked done the plan clears so the session stays clean.
+- **Image Attachments** — use the **+** menu in the desktop composer to attach up to 4 PNG, JPG, WebP, or GIF images (5 MB each) to Build or Plan messages, including queued follow-ups; images are sent to vision-capable models and kept with the message history.
+- **Calm Thinking & Completion Signals** — model reasoning stays collapsed behind an animated “{model} is thinking” header that expands on click (or `/reasoning`) to follow the full reasoning; completed runs show tokens, average speed, and elapsed time, and play a soft bass completion thump that can be turned off with `/sound`.
 - **Safe Checkpoints (Undo / Redo)** — automatic shadow Git snapshots for every run, even in folders that are not Git repositories.
 - **Automatic & Manual Context Compaction (`/compact`)** — preserves pinned facts, active plans, and recent turns with deterministic fallback.
 - **Persistent Message Queue (`/queue`)** — send follow-ups mid-run; engine-owned FIFO queue survives reloads and daemon restarts.
 - **Reusable Skills (`/skills`)** — paste a complete `SKILL.md` (user or project scope) to inject reusable instructions into main runs, subagents, and swarm workers.
-- **Built-in Web Research** — keyless `web_search` and SSRF-hardened `web_fetch` with dedicated Allow / Ask / Deny permissions and a **Sources** panel showing exact excerpts read.
+- **Built-in Web Research** — keyless `web_search` and SSRF-hardened `web_fetch` with a **Sources** panel showing exact excerpts read.
 - **Edit & Retract Messages** — right-click any user message in desktop or terminal to rewind and edit/resend cleanly.
 
 ### Polished Dual Clients
 - **Desktop GUI (Tauri 2 + React)** — collapsible state-aware sidebar (`Needs you`, `Running`, `Recent`), right-hand workbench (**Plan**, **Changes** with unified/split diffs, **Sources**, **Swarm**, **Context**), live diff cards during edits, `Ctrl/Cmd+K` command palette, `F1` built-in 11-section guide, real local AI brand icons, reactive mascot, and Light/Dark toggle in **Settings → Appearance**.
-- **Terminal TUI & Headless CLI (`uncensoredcode` / `uc`)** — full-screen OpenTUI interface with 27 shared slash commands (`/connect`, `/model`, `/thinking`, `/theme`, `/plan`, `/build`, `/swarm`, `/agents`, `/queue`, `/skills`, `/usage`, `/permissions`, `/compact`, `/undo`, `/redo`, `/help`, etc.), fuzzy command search, animated personas, plus scriptable `uncensoredcode run --json` / `--auto` / `--timeout` mode.
+- **Terminal TUI & Headless CLI (`uncensoredcode` / `uc`)** — full-screen OpenTUI interface with 28 shared slash commands (`/connect`, `/model`, `/thinking`, `/theme`, `/sound`, `/plan`, `/build`, `/swarm`, `/agents`, `/queue`, `/skills`, `/usage`, `/compact`, `/undo`, `/redo`, `/help`, etc.), fuzzy command search, animated personas, plus scriptable `uncensoredcode run --json` / `--auto` / `--timeout` mode.
 
 ### Security & Privacy by Default
 - **Zero telemetry** — UncensoredCode itself never phones home.
 - **Authenticated local daemon** — binds to `127.0.0.1` with a 256-bit bearer token stored in `~/.uncensoredcode/daemon.json`.
 - **OS keychain secret storage** — provider API keys are stored via `Bun.secrets` (restricted local fallback) and never returned over HTTP.
 - **Strict Tauri WebView CSP** — `script-src 'self'` (zero inline scripts), `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`.
-- **Granular permissions** — per-session `Ask` / `Full Access`, per-tool session grants, once-per-folder outside-workspace approvals, and explicit config `Deny` rules that always win.
+- **Full Access by default** — desktop and terminal sessions run with full access so edits and commands never stall on approval prompts; the daemon still supports explicit config `Deny` rules and its API-level permission controls for advanced setups.
 - **SSRF protection** — `web_fetch` blocks localhost, private, link-local, multicast, reserved, and IPv4-mapped private addresses across DNS and redirects.
 
 ---

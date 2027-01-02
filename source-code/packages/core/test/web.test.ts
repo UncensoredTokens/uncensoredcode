@@ -358,6 +358,7 @@ describe("engine web research", () => {
     try {
       await ctx.engine.updateConfig({ permissions: { web_search: "ask" } });
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       const sending = ctx.engine.sendMessage(session.id, { text: "Search with approval" });
       const [requested] = await waitForEventType(ctx.events, "approval.requested");
       expect(requested.approval.kind).toBe("tool");

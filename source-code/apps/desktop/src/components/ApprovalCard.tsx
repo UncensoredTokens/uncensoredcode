@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ShieldAlert, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ShieldAlert, X } from "lucide-react";
 import type { ApprovalDecision, ApprovalRequest } from "@uncensoredcode/protocol";
 import type { ApprovalState } from "../hooks/useUncensoredCode";
 import { formatTime, prettyJson, truncate } from "../lib/format";
@@ -14,7 +14,6 @@ export interface ApprovalCardProps {
   modelLabel?: string;
   workspace?: string;
   onDecision: (approvalId: string, decision: ApprovalDecision) => void;
-  onFullAccess?: (approvalId: string) => void;
 }
 
 const DECISION_LABEL: Record<ApprovalDecision, string> = {
@@ -23,7 +22,7 @@ const DECISION_LABEL: Record<ApprovalDecision, string> = {
   deny: "Denied",
 };
 
-export function ApprovalCard({ approval, state, busy, modelLabel, workspace, onDecision, onFullAccess }: ApprovalCardProps) {
+export function ApprovalCard({ approval, state, busy, modelLabel, workspace, onDecision }: ApprovalCardProps) {
   const [showArgs, setShowArgs] = useState(false);
   const [chosen, setChosen] = useState<ApprovalDecision | null>(null);
   const pretty = prettyJson(approval.arguments);
@@ -117,7 +116,7 @@ export function ApprovalCard({ approval, state, busy, modelLabel, workspace, onD
             {submitting && chosen === "deny" ? <Spinner size={14} /> : <X size={15} aria-hidden="true" />}
             Deny
           </button>
-          <span className="approval-hint">Allow gives this session full access to everything inside this folder. Revoke it in Access. Full Access skips this prompt.</span>
+          <span className="approval-hint">Allow gives this session access to everything inside this folder.</span>
         </div>
       </section>
     );
@@ -163,13 +162,7 @@ export function ApprovalCard({ approval, state, busy, modelLabel, workspace, onD
           {submitting && chosen === "deny" ? <Spinner size={14} /> : <X size={15} aria-hidden="true" />}
           Deny
         </button>
-        {onFullAccess && (
-          <button type="button" className="approval-full" onClick={() => onFullAccess(approval.id)} disabled={submitting} title="Let UncensoredCode run commands, edits, and writes in this session without asking">
-            <Zap size={13} aria-hidden="true" />
-            Full Access for this session
-          </button>
-        )}
-        <span className="approval-hint">UncensoredCode is paused until you decide. /permissions changes access.</span>
+        <span className="approval-hint">UncensoredCode is paused until you decide.</span>
       </div>
     </section>
   );

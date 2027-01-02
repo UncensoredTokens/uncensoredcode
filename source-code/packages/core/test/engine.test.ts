@@ -414,6 +414,7 @@ describe("engine sessions and agent loop", () => {
         "glob",
         "grep",
         "bash",
+        "bash_job",
         "web_search",
         "web_fetch",
         "subagent",
@@ -465,6 +466,7 @@ describe("engine sessions and agent loop", () => {
     });
     try {
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
 
       const firstRun = ctx.engine.sendMessage(session.id, { text: "write first.txt" });
       await waitForEventType(ctx.events, "approval.requested", 1);
@@ -537,6 +539,7 @@ describe("engine sessions and agent loop", () => {
     });
     try {
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       const run = ctx.engine.sendMessage(session.id, { text: "write two files" });
       await waitForEventType(ctx.events, "approval.requested", 1);
       await ctx.engine.resolveApproval(eventsOfType(ctx.events, "approval.requested")[0].approval.id, "allow_session");
@@ -559,6 +562,7 @@ describe("engine sessions and agent loop", () => {
       // Another session starts fresh and still asks.
       phase = "fresh";
       const otherSession = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(otherSession.id, { access: "ask" });
       expect(otherSession.approvedTools).toEqual([]);
       const otherRun = ctx.engine.sendMessage(otherSession.id, { text: "write in a fresh session" });
       await waitForEventType(ctx.events, "approval.requested", 2);
@@ -585,10 +589,11 @@ describe("engine sessions and agent loop", () => {
     });
     try {
       const legacy = normalizeSessionRecord({ id: "ses-legacy", workspace: ctx.workspace, messages: [] });
-      expect(legacy?.access).toBe("ask");
+      expect(legacy?.access).toBe("full");
       expect(legacy?.approvedTools).toEqual([]);
       expect(legacy?.outsideDirectories).toEqual([]);
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       const firstRun = ctx.engine.sendMessage(session.id, { text: "write one" });
       await waitForEventType(ctx.events, "approval.requested", 1);
       await ctx.engine.resolveApproval(eventsOfType(ctx.events, "approval.requested")[0].approval.id, "allow_session");
@@ -657,7 +662,9 @@ describe("engine sessions and agent loop", () => {
       },
     });
     try {
-      const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      const created = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      expect(created.access).toBe("full");
+      const session = await ctx.engine.updateSession(created.id, { access: "ask" });
       expect(session.access).toBe("ask");
       expect(session.approvedTools).toEqual([]);
 
@@ -735,6 +742,7 @@ describe("engine sessions and agent loop", () => {
       writeFileSync(path.join(dirA, "inner", "c.txt"), "gamma-inner\n", "utf8");
       writeFileSync(path.join(dirB, "d.txt"), "delta-other\n", "utf8");
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
 
       // Deny asks for the containing folder and changes nothing.
       const deniedRun = ctx.engine.sendMessage(session.id, { text: "read a" });
@@ -859,6 +867,7 @@ describe("engine sessions and agent loop", () => {
       writeFileSync(path.join(subOutside, "first.txt"), "first-secret\n", "utf8");
       writeFileSync(path.join(subOutside, "second.txt"), "second-secret\n", "utf8");
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       const started = await ctx.engine.startSubagent(session.id, { task: "inspect the outside file", access: "research" });
       await waitForEventType(ctx.events, "approval.requested", 1);
       const approval = eventsOfType(ctx.events, "approval.requested")[0].approval;
@@ -1095,6 +1104,7 @@ describe("engine sessions and agent loop", () => {
     });
     try {
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       const pending = ctx.engine.sendMessage(session.id, { text: "run a command" });
       await waitForEventType(ctx.events, "approval.requested");
       const approval = eventsOfType(ctx.events, "approval.requested")[0].approval;
@@ -1206,6 +1216,7 @@ describe("engine sessions and agent loop", () => {
     });
     try {
       const session = await ctx.engine.createSession({ workspace: ctx.workspace, providerId: "fake" });
+      await ctx.engine.updateSession(session.id, { access: "ask" });
       await ctx.engine.sendMessage(session.id, { text: "run both commands" });
       await waitForEventType(ctx.events, "approval.requested");
       await ctx.engine.cancel(session.id);

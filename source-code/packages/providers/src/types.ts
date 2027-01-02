@@ -1,4 +1,5 @@
 import type {
+  MessageImage,
   ModelListResult,
   ProviderConfig,
   ProviderMeta,
@@ -11,6 +12,7 @@ import type {
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  images?: MessageImage[];
   toolCalls?: ToolCall[];
   toolCallId?: string;
   toolName?: string;

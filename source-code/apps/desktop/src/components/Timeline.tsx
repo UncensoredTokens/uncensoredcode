@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, WheelEvent as ReactWheelEvent } from "react";
 import { ArrowDown, ChevronDown, ChevronUp, CircleAlert } from "lucide-react";
-import { groupSubagentsByMessage } from "@uncensoredcode/protocol";
-import type { ApprovalDecision, ApprovalRequest, Message, Mode, Plan, ProviderSummary, Session } from "@uncensoredcode/protocol";
+import { derivePlanActivity, groupSubagentsByMessage, isPlanComplete } from "@uncensoredcode/protocol";
+import type { ApprovalDecision, ApprovalRequest, Message, Plan, ProviderSummary, Session } from "@uncensoredcode/protocol";
 import type { ApprovalState, LiveRun } from "../hooks/useUncensoredCode";
 import { useMotionSetting } from "../hooks/useMotion";
+import { displayModelName } from "../lib/modelName";
 import { Mascot } from "./Mascot";
 import type { MascotState } from "./Mascot";
 import { ActivitySummary } from "./ActivitySummary";
@@ -14,10 +15,12 @@ import { ApprovalCard } from "./ApprovalCard";
 import { EmptyState } from "./EmptyState";
 import { AssistantMessage, OrphanToolMessage, UserMessage } from "./MessageItem";
 import { PlanCard } from "./PlanCard";
+import { PlanCompleteCard, TaskCompletedRow } from "./PlanActivity";
 import { RunningSprite } from "./RunningSprite";
 import type { AgentTone } from "./RunningSprite";
 import { SubagentGroup } from "./SubagentCards";
 import { SwarmBanner } from "./SwarmParts";
+import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCard } from "./ToolCard";
 import { Spinner, cx } from "./ui";
 
@@ -29,7 +32,6 @@ export interface TimelineProps {
   selectedId: string | null;
   approvals: ApprovalRequest[];
   approvalStates: Record<string, ApprovalState>;
-  mode: Mode;
   providers: ProviderSummary[];
   workspace?: string;
   modelLabel?: string;
@@ -37,10 +39,12 @@ export interface TimelineProps {
   tone: AgentTone;
   onChooseWorkspace: () => void;
   plan: Plan | null;
-  showReasoning: boolean;
+  planHistory?: Plan[];
+  thinkingExpandedAll: boolean;
+  thinkingOverrides: Record<string, boolean>;
+  onToggleThinking: (id: string) => void;
   toolsExpanded: boolean;
   onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void;
-  onFullAccess: (approvalId: string) => void;
   onOpenPlan: () => void;
   onOpenSwarm: () => void;
   onOpenAgents: () => void;
@@ -133,17 +137,18 @@ export function Timeline({
   selectedId,
   approvals,
   approvalStates,
-  mode,
   providers,
   workspace,
   modelLabel,
   tone,
   onChooseWorkspace,
   plan,
-  showReasoning,
+  planHistory,
+  thinkingExpandedAll,
+  thinkingOverrides,
+  onToggleThinking,
   toolsExpanded,
   onApprovalDecision,
-  onFullAccess,
   onOpenPlan,
   onOpenSwarm,
   onOpenAgents,
@@ -182,45 +187,55 @@ export function Timeline({
       return next;
     });
   };
-  const planAnchorIndex = useMemo(() => {
-    if (!plan) return -1;
-    const created = Date.parse(plan.createdAt);
-    if (!Number.isFinite(created)) return messages.length - 1;
-    let anchor = -1;
-    for (let index = 0; index < messages.length; index++) {
-      const stamp = Date.parse(messages[index].createdAt);
-      if (Number.isFinite(stamp) && stamp <= created) anchor = index;
+  const persistedMessages = useMemo(() => session?.messages ?? [], [session?.messages]);
+  const allPlans = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Plan[] = [];
+    for (const item of [...(plan ? [plan] : []), ...(planHistory ?? [])]) {
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      list.push(item);
     }
-    return anchor;
-  }, [plan?.createdAt, messages]);
-
-  const currentBuildPlanDeferred = Boolean(plan) && mode === "build" && (Boolean(live) || optimistic.length > 0);
-  const planCardIndices = useMemo(() => {
-    const indices = new Set<number>();
-    if (!plan) return indices;
-    if (planAnchorIndex >= 0) indices.add(planAnchorIndex);
-    const turns: Array<[number, number]> = [];
-    let start = 0;
-    for (let index = 0; index < messages.length; index++) {
-      if (messages[index].role === "user" && index > start) {
-        turns.push([start, index - 1]);
-        start = index;
-      }
-    }
-    if (messages.length > 0) turns.push([start, messages.length - 1]);
-    for (let turnIndex = 0; turnIndex < turns.length; turnIndex++) {
-      const [turnStart, turnEnd] = turns[turnIndex];
-      for (let index = turnStart; index <= turnEnd; index++) {
-        const entry = messages[index];
-        if (entry.role === "assistant" && entry.toolCalls?.some((call) => call.name === "update_task")) {
-          if (!(currentBuildPlanDeferred && turnIndex === turns.length - 1)) indices.add(turnEnd);
-          break;
+    return list;
+  }, [plan, planHistory]);
+  const planCards = useMemo(() => {
+    const byIndex = new Map<number, Plan[]>();
+    const leading: Plan[] = [];
+    for (const item of allPlans) {
+      const created = Date.parse(item.createdAt);
+      let creationIndex = -1;
+      if (Number.isFinite(created)) {
+        for (let index = 0; index < persistedMessages.length; index++) {
+          const stamp = Date.parse(persistedMessages[index].createdAt);
+          if (Number.isFinite(stamp) && stamp <= created) creationIndex = index;
         }
       }
+      if (creationIndex < 0) leading.push(item);
+      else {
+        const list = byIndex.get(creationIndex) ?? [];
+        list.push(item);
+        byIndex.set(creationIndex, list);
+      }
     }
-    if (mode === "build" && turns.length > 0 && !currentBuildPlanDeferred) indices.add(turns[turns.length - 1][1]);
-    return indices;
-  }, [currentBuildPlanDeferred, mode, plan?.id, planAnchorIndex, messages]);
+    const order = (left: Plan, right: Plan) => {
+      const ls = Date.parse(left.createdAt);
+      const rs = Date.parse(right.createdAt);
+      return (Number.isFinite(ls) ? ls : 0) - (Number.isFinite(rs) ? rs : 0);
+    };
+    leading.sort(order);
+    for (const list of byIndex.values()) list.sort(order);
+    return { byIndex, leading };
+  }, [allPlans, persistedMessages]);
+  const planActivityByMessage = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof derivePlanActivity>>();
+    for (const entry of derivePlanActivity(persistedMessages, allPlans)) {
+      const list = map.get(entry.messageId) ?? [];
+      list.push(entry);
+      map.set(entry.messageId, list);
+    }
+    return map;
+  }, [persistedMessages, allPlans]);
+  const isThinkingExpanded = (id: string) => thinkingOverrides[id] ?? thinkingExpandedAll;
 
   const { toolResults, referencedToolIds } = useMemo(() => {
     const results = new Map<string, Message>();
@@ -247,6 +262,8 @@ export function Timeline({
   const pendingApprovals = approvalsForSession.filter((item) => !approvalStates[item.id]?.resolved);
   const hasLiveContent = Boolean(live && (live.content || live.reasoning || liveTools.length > 0 || live.compacting || pendingApprovals.length > 0 || live.tools.length > 0));
   const showLiveBlock = Boolean(live && (hasLiveContent || live.messageId || live.mode === "swarm" || live.runId));
+  const thinkingLive = Boolean(live && !live.content && liveTools.length === 0 && !live.compacting && pendingApprovals.length === 0);
+  const liveThinkingKey = live?.messageId ?? `live:${selectedId ?? "session"}`;
   const subagentGroups = useMemo(() => groupSubagentsByMessage(session?.subagents ?? [], messages), [session?.subagents, messages]);
   const hasConversation = messages.length > 0 || showLiveBlock || Boolean(plan) || Boolean(session?.swarm) || subagentGroups.size > 0 || approvalsForSession.length > 0;
 
@@ -304,11 +321,11 @@ export function Timeline({
     approvalsForSession.length,
     approvalsForSession.map((item) => `${item.id}:${approvalStates[item.id]?.resolved ? "r" : "p"}`).join(","),
     plan?.updatedAt ?? "",
+    (planHistory ?? []).map((item) => `${item.id}:${item.updatedAt}`).join(","),
     session?.swarm?.status ?? "",
     session?.swarm?.workers.map((worker) => worker.status).join(","),
     loading ? "loading" : "ready",
     session?.lastError ?? "",
-    showReasoning ? "r1" : "r0",
   ].join("|");
 
   const handleScroll = useCallback(() => {
@@ -395,12 +412,21 @@ export function Timeline({
   }
 
   const sessionRunning = session?.status === "running" || session?.status === "waiting";
-  const planCardNode = plan ? <PlanCard plan={plan} onOpenPlan={onOpenPlan} onOpenContext={onOpenContext} /> : null;
 
   return (
     <div className="timeline-shell">
       <div className="timeline" ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel} aria-live="polite">
         <div className="timeline-inner">
+          {planCards.leading.map((planItem) => (
+            <PlanCard
+              key={planItem.id}
+              plan={planItem}
+              complete={isPlanComplete(planItem)}
+              onOpenPlan={onOpenPlan}
+              onOpenContext={onOpenContext}
+            />
+          ))}
+
           {messages.map((message, index) => {
             let node: ReactNode = null;
             if (message.role === "user") {
@@ -427,7 +453,7 @@ export function Timeline({
             } else {
               const empty =
                 !message.content?.trim() &&
-                !(showReasoning && message.reasoning?.trim()) &&
+                !message.reasoning?.trim() &&
                 !(message.toolCalls && message.toolCalls.length > 0) &&
                 !message.interrupted;
               if (!empty) {
@@ -438,7 +464,9 @@ export function Timeline({
                     message={message}
                     toolResults={toolResults}
                     sessionRunning={sessionRunning && isLast && !live}
-                    showReasoning={showReasoning}
+                    modelLabel={modelLabel}
+                    thinkingExpanded={isThinkingExpanded(message.id)}
+                    onToggleThinking={() => onToggleThinking(message.id)}
                     toolsExpanded={toolsExpanded}
                     revealAll={stoppedTurn ? !collapsedStops.has(stoppedTurn.id) : false}
                     stoppedCollapsed={stoppedTurn ? collapsedStops.has(stoppedTurn.id) : false}
@@ -454,7 +482,22 @@ export function Timeline({
                 {messageSubagents ? (
                   <SubagentGroup subagents={messageSubagents} tone={tone} onOpenAgents={onOpenAgents} onCancel={onCancelSubagent} />
                 ) : null}
-                {planCardIndices.has(index) ? planCardNode : null}
+                {planCards.byIndex.get(index)?.map((planItem) => (
+                  <PlanCard
+                    key={planItem.id}
+                    plan={planItem}
+                    complete={isPlanComplete(planItem)}
+                    onOpenPlan={onOpenPlan}
+                    onOpenContext={onOpenContext}
+                  />
+                ))}
+                {planActivityByMessage.get(message.id)?.map((entry) =>
+                  entry.kind === "plan_complete" ? (
+                    <PlanCompleteCard key={entry.id} plan={entry.plan} />
+                  ) : (
+                    <TaskCompletedRow key={entry.id} entry={entry} />
+                  ),
+                )}
                 {stoppedEnd ? (
                   <StoppedRunBar
                     turn={stoppedEnd}
@@ -467,23 +510,30 @@ export function Timeline({
             );
           })}
 
-          {planCardNode && planAnchorIndex < 0 && planCardIndices.size === 0 && !currentBuildPlanDeferred ? planCardNode : null}
-
           {showLiveBlock && live && (
             <article className="msg msg-assistant msg-live" aria-label="UncensoredCode is working">
               <div className={cx("msg-avatar", "live-avatar", `state-${liveMascotState}`)}>
                 <Mascot state={liveMascotState} size={34} grain={0.45} tone={tone} decorative />
               </div>
               <div className="msg-main">
-                <div className="live-head">
-                  <ActivitySummary
-                    tools={liveActivity}
-                    live
-                    liveLabel={liveSummaryLabel}
-                    reasoning={live.reasoning || undefined}
-                    showReasoning={showReasoning}
-                    defaultExpanded={false}
+                {(thinkingLive || live.reasoning) && (
+                  <ThinkingBlock
+                    text={live.reasoning}
+                    model={displayModelName(modelLabel, "The model")}
+                    active={thinkingLive}
+                    expanded={isThinkingExpanded(liveThinkingKey)}
+                    onToggle={() => onToggleThinking(liveThinkingKey)}
                   />
+                )}
+                <div className="live-head">
+                  {!thinkingLive && (
+                    <ActivitySummary
+                      tools={liveActivity}
+                      live
+                      liveLabel={liveSummaryLabel}
+                      defaultExpanded={false}
+                    />
+                  )}
                   <RunningSprite active tone={tone} />
                 </div>
                 {liveToolItems.length > 0 && (
@@ -513,8 +563,6 @@ export function Timeline({
             </article>
           )}
 
-          {planCardNode && currentBuildPlanDeferred ? planCardNode : null}
-
           {session?.swarm && <SwarmBanner swarm={session.swarm} onOpenSwarm={onOpenSwarm} />}
 
           {session && session.status === "error" && session.lastError && !live && !swarmOwnsError && (
@@ -537,7 +585,6 @@ export function Timeline({
               modelLabel={modelLabel}
               workspace={workspace}
               onDecision={onApprovalDecision}
-              onFullAccess={onFullAccess}
             />
           ))}
 

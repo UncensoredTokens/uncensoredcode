@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const UNCENSOREDCODE_VERSION = "1.0.7";
+export const UNCENSOREDCODE_VERSION = "1.0.8";
 export const DEFAULT_DAEMON_PORT = 4096;
 export const DEFAULT_UNCENSOREDTOKENS_BASE_URL = "https://uncensoredtokens.com/api/v1";
 export const UNCENSOREDTOKENS_CATALOG_URL = "https://uncensoredtokens.com/api/v1/catalog/models";
@@ -51,6 +51,7 @@ export const PROVIDER_PRESET_IDS = [
 export type ProviderPreset = (typeof PROVIDER_PRESET_IDS)[number] | "mock";
 
 export type Mode = "build" | "plan" | "swarm";
+export type RunKind = "agent" | "swarm" | "subagent";
 export type PermissionLevel = "allow" | "ask" | "deny";
 export type SessionStatus = "idle" | "running" | "waiting" | "error";
 export type MessageRole = "user" | "assistant" | "tool";
@@ -197,6 +198,7 @@ export type ToolName =
   | "glob"
   | "grep"
   | "bash"
+  | "bash_job"
   | "web_search"
   | "web_fetch"
   | "subagent"
@@ -426,10 +428,86 @@ export interface ToolCall {
   arguments: string;
 }
 
+export interface RunStats {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  reasoningTokens?: number;
+  cachedInputTokens?: number;
+  tokensPerSecond: number;
+}
+
+export const MESSAGE_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export type MessageImageMimeType = (typeof MESSAGE_IMAGE_MIME_TYPES)[number];
+export const MAX_MESSAGE_IMAGES = 4;
+export const MAX_MESSAGE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export interface MessageImage {
+  id: string;
+  name: string;
+  mimeType: MessageImageMimeType;
+  data: string;
+  size?: number;
+  width?: number;
+  height?: number;
+}
+
+export function messageImageDataUrl(image: MessageImage): string {
+  return `data:${image.mimeType};base64,${image.data}`;
+}
+
+export function hasMessageContent(text: string, images?: readonly unknown[] | null): boolean {
+  return (typeof text === "string" && text.trim().length > 0) || Boolean(images && images.length > 0);
+}
+
+export function base64DecodedLength(data: string): number {
+  const clean = data.replace(/\s+/g, "");
+  if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return -1;
+  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  return (clean.length / 4) * 3 - padding;
+}
+
+export function normalizeMessageImage(raw: unknown): MessageImage | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== "string" || !value.id.trim()) return undefined;
+  if (typeof value.name !== "string" || !value.name.trim()) return undefined;
+  if (typeof value.mimeType !== "string" || !(MESSAGE_IMAGE_MIME_TYPES as readonly string[]).includes(value.mimeType)) return undefined;
+  if (typeof value.data !== "string") return undefined;
+  const size = base64DecodedLength(value.data);
+  if (size <= 0 || size > MAX_MESSAGE_IMAGE_BYTES) return undefined;
+  const image: MessageImage = {
+    id: value.id.trim(),
+    name: value.name.trim().slice(0, 200),
+    mimeType: value.mimeType as MessageImageMimeType,
+    data: value.data.replace(/\s+/g, ""),
+    size,
+  };
+  if (typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0) image.width = Math.round(value.width);
+  if (typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0) image.height = Math.round(value.height);
+  return image;
+}
+
+export function normalizeMessageImages(raw: unknown): MessageImage[] {
+  if (!Array.isArray(raw)) return [];
+  const images: MessageImage[] = [];
+  for (const item of raw) {
+    const image = normalizeMessageImage(item);
+    if (!image) continue;
+    images.push(image);
+    if (images.length >= MAX_MESSAGE_IMAGES) break;
+  }
+  return images;
+}
+
 export interface Message {
   id: string;
   role: MessageRole;
   content: string;
+  images?: MessageImage[];
   reasoning?: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
@@ -438,6 +516,7 @@ export interface Message {
   interrupted?: MessageInterruption;
   model?: string;
   usage?: Usage;
+  runStats?: RunStats;
   providerMeta?: ProviderMeta;
   createdAt: string;
 }
@@ -462,6 +541,14 @@ export interface Plan {
   risks: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export function isPlanComplete(plan: Plan | null | undefined): boolean {
+  return Boolean(plan && Array.isArray(plan.tasks) && plan.tasks.length > 0 && plan.tasks.every((task) => task?.status === "done"));
+}
+
+export function isCompletionRun(kind: RunKind | undefined, status: "completed" | "cancelled" | "error"): boolean {
+  return status === "completed" && (kind ?? "agent") !== "subagent";
 }
 
 export interface CompactionSummary {
@@ -623,6 +710,7 @@ export type QueueItemStatus = "queued" | "sending" | "sent" | "failed" | "cancel
 export interface SessionQueueItem {
   id: string;
   text: string;
+  images?: MessageImage[];
   mode: QueueMode;
   autoApprove: boolean;
   status: QueueItemStatus;
@@ -636,6 +724,7 @@ export interface SessionQueueItem {
 
 export interface EnqueueMessageInput {
   text: string;
+  images?: MessageImage[];
   mode?: QueueMode;
   autoApprove?: boolean;
 }
@@ -693,6 +782,7 @@ export interface SessionSummary {
 
 export interface Session extends SessionSummary {
   messages: Message[];
+  planHistory?: Plan[];
   compactions: CompactionRecord[];
   checkpoints: Checkpoint[];
   pinnedFacts: string[];
@@ -739,8 +829,8 @@ export interface UncensoredCodeEventMap {
   "session.updated": { session: SessionSummary };
   "session.rewound": { session: Session };
   "session.deleted": { sessionId: string };
-  "run.started": { mode: Mode; title?: string };
-  "run.completed": { status: "completed" | "cancelled" | "error"; error?: string };
+  "run.started": { mode: Mode; kind?: RunKind; title?: string };
+  "run.completed": { status: "completed" | "cancelled" | "error"; kind?: RunKind; error?: string; stats?: RunStats; messageId?: string; queueContinues?: boolean };
   "message.started": { messageId: string; role: "assistant" };
   "message.delta": { messageId: string; delta: string };
   "reasoning.delta": { messageId: string; delta: string };
@@ -751,6 +841,7 @@ export interface UncensoredCodeEventMap {
   "approval.requested": { approval: ApprovalRequest };
   "approval.resolved": { approvalId: string; decision: ApprovalDecision };
   "plan.updated": { plan: Plan };
+  "plan.cleared": { planId: string; plan: Plan };
   "compaction.started": { reason: "auto" | "manual"; beforeTokens: number };
   "compaction.completed": { compaction: CompactionRecord };
   "usage.updated": { usage: Usage };
@@ -1325,6 +1416,7 @@ export interface UncensoredCodeConfig {
   defaultProviderId?: string;
   defaultModelId?: string;
   theme?: ThemeMode;
+  completionSound?: boolean;
   permissions: ProviderPermissions;
   compaction: CompactionConfig;
   swarmConcurrency: number;
@@ -1344,6 +1436,7 @@ export const DEFAULT_PERMISSIONS: ProviderPermissions = {
 export const DEFAULT_CONFIG: UncensoredCodeConfig = {
   version: 1,
   theme: "light",
+  completionSound: true,
   permissions: { ...DEFAULT_PERMISSIONS },
   compaction: {
     enabled: true,
@@ -1422,21 +1515,52 @@ export const startSubagentSchema = z.object({
   access: z.enum(["research", "workspace", "verify"]).optional(),
 });
 
-export const enqueueMessageSchema = z.object({
-  text: z.string().min(1),
-  mode: z.enum(["build", "plan", "swarm"]).optional(),
-  autoApprove: z.boolean().optional(),
+export const messageImageSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(200),
+  mimeType: z.enum(MESSAGE_IMAGE_MIME_TYPES),
+  data: z.string().min(1).refine((value) => {
+    const size = base64DecodedLength(value);
+    return size > 0 && size <= MAX_MESSAGE_IMAGE_BYTES;
+  }, { message: "Each image must be valid base64 and no larger than 5 MB." }),
+  width: z.number().finite().positive().optional(),
+  height: z.number().finite().positive().optional(),
 });
+
+export const messageImageListSchema = z.array(messageImageSchema).max(MAX_MESSAGE_IMAGES);
+
+export const enqueueMessageSchema = z
+  .object({
+    text: z.string(),
+    images: messageImageListSchema.optional(),
+    mode: z.enum(["build", "plan", "swarm"]).optional(),
+    autoApprove: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!hasMessageContent(value.text, value.images)) {
+      ctx.addIssue({ code: "custom", message: "Message text or at least one image is required.", path: ["text"] });
+    }
+    if (value.mode === "swarm" && value.images && value.images.length > 0) {
+      ctx.addIssue({ code: "custom", message: "Swarm mode does not support images.", path: ["images"] });
+    }
+  });
 
 export const clearQueueSchema = z.object({
   scope: z.enum(["finished", "all"]).optional(),
 });
 
-export const sendMessageSchema = z.object({
-  text: z.string().min(1),
-  mode: z.enum(["build", "plan"]).optional(),
-  autoApprove: z.boolean().optional(),
-});
+export const sendMessageSchema = z
+  .object({
+    text: z.string(),
+    images: messageImageListSchema.optional(),
+    mode: z.enum(["build", "plan"]).optional(),
+    autoApprove: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!hasMessageContent(value.text, value.images)) {
+      ctx.addIssue({ code: "custom", message: "Message text or at least one image is required.", path: ["text"] });
+    }
+  });
 
 export const retractMessageSchema = z.object({
   messageId: z.string().min(1),
@@ -1464,6 +1588,7 @@ export const updateConfigSchema = z.object({
   defaultProviderId: z.string().optional(),
   defaultModelId: z.string().optional(),
   theme: z.enum(THEME_MODES).optional(),
+  completionSound: z.boolean().optional(),
   permissions: z
     .object({
       read: z.enum(["allow", "ask", "deny"]).optional(),
@@ -1510,6 +1635,7 @@ export interface UpdateSessionInput {
 
 export interface SendMessageInput {
   text: string;
+  images?: MessageImage[];
   mode?: "build" | "plan";
   autoApprove?: boolean;
 }
@@ -1589,3 +1715,4 @@ export interface UncensoredCodeConnectionInfo {
 export * from "./commands";
 export * from "./skill";
 export * from "./insights";
+export * from "./plans";

@@ -126,7 +126,7 @@ export function AgentsDialog({ open, client, session, onClose, onStart, onCancel
       footer={
         <>
           <span className="skills-foot-note">
-            {sessionBusy ? "A run is active — wait for it to finish before starting a new subagent." : "Research is read-only (files and the public web). Workspace agents use the session's normal tool permissions."}
+            {sessionBusy ? "A run is active — wait for it to finish before starting a new subagent." : "Research is read-only (files and the public web). Workspace agents edit files with full access."}
           </span>
           <button type="button" className={cx("btn", creating && "btn-secondary")} onClick={() => setCreating((value) => !value)} disabled={!session || sessionBusy}>
             <Plus size={14} /> {creating ? "Cancel new agent" : "New subagent"}

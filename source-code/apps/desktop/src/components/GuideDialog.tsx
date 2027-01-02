@@ -52,7 +52,7 @@ function StartGuide() {
         </div>
         <div className="guide-card">
           <h3>4. Stay in control</h3>
-          <p>Build asks before edits and commands, Plan proposes before touching code, and approvals always show what the agent wants to do.</p>
+          <p>Build implements with full access, Plan proposes before touching code, and every completed run reports tokens, speed, and time.</p>
         </div>
       </div>
       <div className="guide-callout">
@@ -74,11 +74,11 @@ function ModesGuide() {
       <div className="guide-cards guide-cards-three">
         <div className="guide-card">
           <h3>Build</h3>
-          <p>The everyday coding mode. UncensoredCode reads, searches, edits files, runs commands, and can research the public web with search and page fetching. Each privileged action follows your permission settings and can ask for approval.</p>
+          <p>The everyday coding mode. UncensoredCode reads, searches, edits files, runs commands, and can research the public web with search and page fetching. Sessions run with full access and long commands can be offloaded to background jobs.</p>
         </div>
         <div className="guide-card">
           <h3>Plan</h3>
-          <p>Read-only research first. The agent studies the project thoroughly, can consult public documentation, and presents a descriptive plan with tasks, files, security risks, and verification steps. The plan stays available as context; choose Build on your next message to implement it.</p>
+          <p>Read-only research first. Research subagents discover the project, then the agent presents a descriptive plan with tasks, files, security risks, and verification steps. The plan stays available as context; choose Build on your next message to implement it. Once every task is done, the plan clears itself.</p>
         </div>
         <div className="guide-card">
           <h3>Swarm</h3>
@@ -137,11 +137,11 @@ function WorkGuide() {
         </div>
         <div className="guide-card">
           <h3>Expand for details</h3>
-          <p>Click the summary line to see grouped Files, Commands, Reads &amp; searches, reasoning, and individual tool details. Diffs stay collapsed until you open a tool.</p>
+          <p>Click the summary line to see grouped Files, Commands, Reads &amp; searches, and individual tool details. Diffs stay collapsed until you open a tool.</p>
         </div>
         <div className="guide-card">
-          <h3>Approvals</h3>
-          <p>When a tool needs permission, an approval card appears below the conversation. Allow once, allow that tool for the whole session, turn on Full Access, or deny. If the model tries to read, write, or search a folder outside the project, a single card for that folder asks you to Allow folder or Deny: allowing gives this session full access to everything inside that folder (listed under Outside folders in Access, where you can revoke it). Full Access skips the outside-folder prompt. /allow, /allow-session, and /deny also work, and /permissions opens the Access popup.</p>
+          <h3>Thinking &amp; completion stats</h3>
+          <p>Sessions run with full access, so edits, writes, and commands do not wait for approval. Model thinking stays collapsed behind a “model is thinking” header; click it to follow the full reasoning. Completed runs show tokens, average speed, and elapsed time.</p>
         </div>
         <div className="guide-card">
           <h3>Context</h3>
@@ -201,7 +201,7 @@ function ContextPlanGuide() {
         </div>
         <div className="guide-card">
           <h3>Plans</h3>
-          <p>In Plan mode the agent presents a plan with tasks and acceptance criteria without pausing for approval. Send another Plan-mode message to revise it, or switch to Build and send your next message to execute it.</p>
+          <p>In Plan mode research subagents inspect the project before the agent presents a plan with tasks and acceptance criteria. Send another Plan-mode message to revise it, or switch to Build and send your next message to execute it. Marking the final task done clears the plan so the session stays clean.</p>
         </div>
         <div className="guide-card">
           <h3>Mission panel</h3>
@@ -217,11 +217,11 @@ function SafetyGuide() {
     <>
       <div className="guide-eyebrow">Files &amp; safety</div>
       <h2 className="guide-title">Useful autonomy, with a way back.</h2>
-      <p className="guide-lead">Permissions decide what the agent may do without asking. Checkpoints give you a way to undo what it did.</p>
+      <p className="guide-lead">Sessions run with full access. Checkpoints give you a way to undo what the agent did.</p>
       <div className="guide-cards">
         <div className="guide-card">
-          <h3>Permissions</h3>
-          <p>Open Settings → Permissions to set each tool to Allow, Ask, or Deny. Read, file search, web search, web page reading, write, edit, and shell commands are controlled separately. Web tools send search queries to DuckDuckGo (with Bing fallback) and request pages directly; page content is treated as untrusted and private and local network addresses are blocked.</p>
+          <h3>Full access</h3>
+          <p>Agents edit files and run commands with full access by default. Web tools send search queries to DuckDuckGo (with Bing fallback) and request pages directly; page content is treated as untrusted and private and local network addresses are blocked.</p>
         </div>
         <div className="guide-card">
           <h3>Checkpoints</h3>
@@ -273,7 +273,7 @@ function AgentsQueueGuide() {
           <h3>Subagents</h3>
           <p>
             The main agent can delegate through its <code>subagent</code> tool, or run <code>/agents</code> to manage agents yourself. Research agents are read-only
-            (read, glob, grep, web_search, web_fetch). Workspace agents can edit under the session&rsquo;s normal permissions. They cannot delegate further. Only each final report returns
+            (read, glob, grep, web_search, web_fetch). Workspace agents edit files with full access. They cannot delegate further. Only each final report returns
             to the parent; open <em>Open agents</em> or press Enter in <code>/agents</code> to read the full transcript, stop a running agent, or retry one.
           </p>
         </div>
@@ -316,11 +316,11 @@ function CommandsGuide() {
     ["/plan, /build, /swarm [goal]", "Switch mode or start a swarm"],
     ["/compact [instructions]", "Summarise older context"],
     ["/undo, /redo", "Restore or reapply the latest checkpoint"],
-    ["/reasoning", "Show or hide reasoning sections"],
+    ["/reasoning", "Expand or collapse all thinking blocks"],
     ["/details", "Expand or collapse tool details by default"],
     ["/animations [level]", "Cycle Full, Reduced, or Off motion"],
-    ["/settings [tab]", "Open settings (providers, models, general, permissions, appearance)"],
-    ["/permissions [ask|full]", "Open the session Access popup or switch between Ask and Full Access"],
+    ["/sound [on|off]", "Turn the completion sound on or off"],
+    ["/settings [tab]", "Open settings (providers, models, general, appearance)"],
     ["/new, /sessions", "Start a new session or search sessions"],
     ["/help", "Open the command guide"],
   ];

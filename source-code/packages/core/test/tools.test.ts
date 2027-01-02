@@ -76,6 +76,7 @@ describe("workspace path handling", () => {
       "glob",
       "grep",
       "bash",
+      "bash_job",
       "web_search",
       "web_fetch",
       "subagent",

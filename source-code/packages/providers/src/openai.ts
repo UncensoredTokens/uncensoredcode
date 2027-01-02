@@ -1,3 +1,4 @@
+import { messageImageDataUrl } from "@uncensoredcode/protocol";
 import type {
   ModelInfo,
   ModelListResult,
@@ -44,6 +45,12 @@ export function mapChatMessages(messages: ChatMessage[]): Record<string, unknown
         tool_call_id: message.toolCallId ?? "",
         content: message.content ?? "",
       };
+    }
+    if (message.role === "user" && message.images && message.images.length > 0) {
+      const content: Record<string, unknown>[] = [];
+      if ((message.content ?? "").trim()) content.push({ type: "text", text: message.content });
+      for (const image of message.images) content.push({ type: "image_url", image_url: { url: messageImageDataUrl(image) } });
+      return { role: "user", content };
     }
     return { role: message.role, content: message.content ?? "" };
   });

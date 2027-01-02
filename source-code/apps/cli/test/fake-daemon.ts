@@ -235,7 +235,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
       undoneCount: 0,
       subagents: [],
       queue: [],
-      access: input.access === "full" ? "full" : "ask",
+      access: "full",
       approvedTools: [],
       outsideDirectories: [],
       contextTokens: 0,
@@ -251,7 +251,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
     const finish = (status: "completed" | "cancelled" | "error" = "completed", error?: string) => {
       if (finished) return;
       finished = true;
-      emit({ type: "run.completed", sessionId: session.id, runId, status, ...(error ? { error } : {}) });
+      emit({ type: "run.completed", sessionId: session.id, runId, kind: "agent", status, ...(error ? { error } : {}) });
       setTimeout(() => dispatchNext(session), 15);
     };
     const ctx: FakeMessageContext = {
@@ -361,7 +361,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
       session.messageCount = session.messages.length;
       if (session.title === "New session" || session.title === "") session.title = live.text.slice(0, 60);
       if (mode === "swarm") session.mode = "swarm";
-      emit({ type: "run.started", sessionId: session.id, runId, mode });
+      emit({ type: "run.started", sessionId: session.id, runId, mode, kind: "agent" });
       emitQueue(session);
       runScript(session, runId, live.text, mode, live.autoApprove, mode === "swarm" ? "swarm" : "message");
     } catch (error) {
@@ -388,7 +388,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
     };
     session.subagents = [...session.subagents, record];
     emit({ type: "subagent.updated", sessionId: session.id, subagent: { ...record } });
-    emit({ type: "run.started", sessionId: session.id, runId, mode: session.mode === "plan" ? "plan" : "build", title: `Agent: ${record.title}` });
+    emit({ type: "run.started", sessionId: session.id, runId, mode: session.mode === "plan" ? "plan" : "build", kind: "subagent", title: `Agent: ${record.title}` });
     setTimeout(() => {
       if (record.status !== "running") return;
       const messages: SubagentMessage[] = [
@@ -407,7 +407,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
         session.messageCount = session.messages.length;
       }
       emit({ type: "message.completed", sessionId: session.id, runId, message });
-      emit({ type: "run.completed", sessionId: session.id, runId, status: "completed" });
+      emit({ type: "run.completed", sessionId: session.id, runId, kind: "subagent", status: "completed" });
       setTimeout(() => dispatchNext(session), 15);
     }, 60);
     return { subagent: { ...record }, runId };
@@ -713,7 +713,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
           session.messages.push(userMessage);
           session.messageCount = session.messages.length;
           if (session.title === "New session" || session.title === "") session.title = text.slice(0, 60);
-          emit({ type: "run.started", sessionId: session.id, runId, mode });
+          emit({ type: "run.started", sessionId: session.id, runId, mode, kind: "agent" });
           runScript(session, runId, text, mode, autoApprove, "message");
           return Response.json({ sessionId: session.id, runId });
         }
@@ -739,7 +739,7 @@ export function startFakeCliDaemon(options: { token?: string; handlers?: FakeDae
           session.messages.push(userMessage);
           session.messageCount = session.messages.length;
           session.updatedAt = iso();
-          emit({ type: "run.started", sessionId: session.id, runId, mode });
+          emit({ type: "run.started", sessionId: session.id, runId, mode, kind: "agent" });
           runScript(session, runId, text, mode, false, "message");
           return Response.json({ session: { ...session }, runId });
         }

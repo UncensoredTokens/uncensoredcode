@@ -2,10 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { MODEL_BRANDS, PROVIDER_PRESETS, commandsForClient, groupSubagentsByMessage, resolveModelBrand, type Message, type ModelBrandId, type ProviderPreset, type Session, type SubagentSummary, type UncensoredCodeEvent, type SwarmWorker } from "@uncensoredcode/protocol";
 import { flagBool, flagNumber, flagString, parseArgs } from "../src/args.ts";
 import {
+  compactToolResultHint,
+  formatClockTime,
   formatContextWindow,
   formatCost,
+  formatElapsedMs,
+  formatExactTokens,
   formatPlanLines,
   formatPrice,
+  formatRunStatsLine,
   formatRelativeTime,
   formatTokens,
   formatUsageLine,
@@ -13,6 +18,7 @@ import {
   shortId,
   summarizeToolArgs,
   table,
+  toolGlyph,
   truncate,
   truncateKeepEnds,
 } from "../src/format.ts";
@@ -42,12 +48,15 @@ import {
   workerSymbol,
   type MascotMood,
 } from "../src/tui/mascot.ts";
+import { buildGuiMascotGrid, compactMascotBadge, GUI_MASCOT_HEIGHT, GUI_MASCOT_WIDTH } from "../src/tui/guiMascot.ts";
 import { parseInline, parseMarkdownBlocks } from "../src/tui/markdown.ts";
+import { buildCompletionWav, playCompletionChime } from "../src/tui/sound.ts";
 import {
   activeToolCount,
   applyTimelineEvent,
   hydrateTimeline,
   itemsFromSession,
+  limitNotices,
   makeNotice,
   makeUserItem,
 } from "../src/tui/state.ts";
@@ -275,7 +284,6 @@ describe("slash commands", () => {
       "model",
       "thinking",
       "usage",
-      "permissions",
       "new",
       "sessions",
       "delete",
@@ -296,6 +304,7 @@ describe("slash commands", () => {
       "reasoning",
       "details",
       "theme",
+      "sound",
       "update",
       "help",
       "quit",
@@ -322,12 +331,15 @@ describe("slash commands", () => {
     expect(composerHint({ draft: "/sett" })).toEqual({ kind: "idle" });
     expect(composerHint({ draft: "/co" })).toMatchObject({ kind: "completion" });
 
-    // /permissions is shared with the terminal so session access can be changed there.
-    for (const alias of ["permissions", "perms", "access"]) {
-      expect(findSlashCommand(alias)?.name).toBe("permissions");
-      expect(parseSlashCommand(`/${alias} full`)).toMatchObject({ args: "full", known: true, spec: { name: "permissions" } });
+    for (const removed of ["permissions", "perms", "access"]) {
+      expect(findSlashCommand(removed)).toBeUndefined();
+      expect(parseSlashCommand(`/${removed}`)?.known).toBe(false);
     }
-    expect(parseSlashCommand("/permissions")?.spec?.args).toBe("[ask|full]");
+    for (const alias of ["sound", "chime"]) {
+      expect(findSlashCommand(alias)?.name).toBe("sound");
+      expect(parseSlashCommand(`/${alias} off`)).toMatchObject({ args: "off", known: true, spec: { name: "sound" } });
+    }
+    expect(parseSlashCommand("/sound")?.spec?.args).toBe("[on|off]");
     expect(findSlashCommand("allow-session")?.summary).toContain("session");
   });
 
@@ -749,10 +761,10 @@ describe("timeline state", () => {
       ],
       event("session.rewound", { sessionId: "s", session: rewound }, 1),
     );
-    expect(items.map((item) => item.kind)).toEqual(["user", "assistant", "notice"]);
+    expect(items.map((item) => item.kind)).toEqual(["user", "assistant"]);
     expect(items[0]).toMatchObject({ kind: "user", text: "Edited prompt" });
     expect(items[1]).toMatchObject({ kind: "assistant", text: "Edited answer" });
-    expect(items[2]).toMatchObject({ kind: "notice", text: "old notice" });
+    expect(items.some((item) => item.kind === "notice")).toBe(false);
     expect(items.some((item) => "text" in item && item.text === "Original prompt")).toBe(false);
   });
 
@@ -889,6 +901,122 @@ describe("timeline state", () => {
     expect(hydrated[0]).toMatchObject({ id: "u1", text: "hello" });
   });
 
+  test("hydrateTimeline drops notices older than persisted messages and keeps in-flight replies", () => {
+    const fresh = baseSession({
+      messages: [
+        { id: "u1", role: "user", content: "hello", createdAt: "2026-01-01T00:00:00.000Z" },
+        { id: "a1", role: "assistant", content: "answer", createdAt: "2026-01-01T00:00:02.000Z" },
+      ],
+      messageCount: 2,
+    });
+    const stale = makeNotice("error", "old 502 page", "notice:old", "2026-01-01T00:00:01.000Z");
+    const recent = makeNotice("info", "Plan mode on", "notice:recent", "2026-01-01T00:00:06.000Z");
+    const liveReply = {
+      kind: "assistant" as const,
+      id: "live-1",
+      text: "partial reply",
+      reasoning: "",
+      streaming: true,
+      createdAt: "2026-01-01T00:00:05.000Z",
+    };
+    const hydrated = hydrateTimeline([stale, liveReply, recent], fresh);
+    expect(hydrated.map((item) => item.kind)).toEqual(["user", "assistant", "assistant", "notice"]);
+    expect(hydrated[2]).toMatchObject({ id: "live-1", text: "partial reply", streaming: true });
+    expect(hydrated[3]).toMatchObject({ id: "notice:recent", text: "Plan mode on" });
+    expect(hydrated.some((item) => item.id === "notice:old")).toBe(false);
+  });
+
+  test("limitNotices keeps only the newest three notices and run.started clears them", () => {
+    let items: ReturnType<typeof itemsFromSession> = [];
+    for (const [index, text] of ["one", "two", "three", "four", "five"].entries()) {
+      items = limitNotices([
+        ...items,
+        makeNotice("info", text, `notice:${index}`, `2026-01-01T00:00:0${index}.000Z`),
+      ]);
+    }
+    expect(items.map((item) => (item.kind === "notice" ? item.text : ""))).toEqual(["three", "four", "five"]);
+    items = applyTimelineEvent(items, event("run.started", { sessionId: "s", mode: "build" }, 6));
+    expect(items.some((item) => item.kind === "notice")).toBe(false);
+  });
+
+  test("server notice and error events stay capped at three notices", () => {
+    let items: ReturnType<typeof itemsFromSession> = [];
+    for (let index = 0; index < 4; index++) {
+      items = applyTimelineEvent(
+        items,
+        event("notice", { sessionId: "s", level: "info", message: `n${index}` }, index + 1),
+      );
+    }
+    expect(items.map((item) => (item.kind === "notice" ? item.text : ""))).toEqual(["n1", "n2", "n3"]);
+    items = applyTimelineEvent(items, event("error", { sessionId: "s", message: "bad", code: "E_BAD" }, 10));
+    expect(items.map((item) => (item.kind === "notice" ? item.text : ""))).toEqual(["n2", "n3", "bad (E_BAD)"]);
+  });
+
+  test("session.rewound keeps only notices newer than the persisted messages", () => {
+    const rewound = baseSession({
+      messages: [{ id: "u1", role: "user", content: "kept", createdAt: "2026-01-01T00:00:02.000Z" }],
+      messageCount: 1,
+    });
+    const items = applyTimelineEvent(
+      [
+        makeNotice("info", "old mode notice", "notice:old", "2026-01-01T00:00:01.000Z"),
+        makeNotice("info", "Message retracted", "notice:fresh", "2026-01-01T00:00:05.000Z"),
+      ],
+      event("session.rewound", { sessionId: "s", session: rewound }, 1),
+    );
+    expect(items.map((item) => item.kind)).toEqual(["user", "notice"]);
+    expect(items[1]).toMatchObject({ id: "notice:fresh", text: "Message retracted" });
+  });
+
+  test("hydrateTimeline preserves new running tools with reused tool call ids and drops stale running copies", () => {
+    const fresh = baseSession({
+      messages: [
+        { id: "u1", role: "user", content: "old", createdAt: "2026-01-01T00:00:00.000Z" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "c1", name: "write", arguments: "{}" }],
+          createdAt: "2026-01-01T00:00:01.000Z",
+        },
+        { id: "t1", role: "tool", content: "old done", toolCallId: "c1", toolName: "write", createdAt: "2026-01-01T00:00:02.000Z" },
+      ],
+      messageCount: 3,
+    });
+    const newRunning = {
+      kind: "tool" as const,
+      id: "tool:c1:new",
+      toolCallId: "c1",
+      name: "write",
+      args: "{}",
+      status: "running" as const,
+      createdAt: "2026-01-01T00:00:05.000Z",
+    };
+    const staleRunning = {
+      kind: "tool" as const,
+      id: "tool:c1:old",
+      toolCallId: "c1",
+      name: "write",
+      args: "{}",
+      status: "running" as const,
+      createdAt: "2026-01-01T00:00:01.500Z",
+    };
+    const hydrated = hydrateTimeline([staleRunning, newRunning], fresh);
+    expect(hydrated.some((item) => item.id === "tool:c1:new")).toBe(true);
+    expect(hydrated.some((item) => item.id === "tool:c1:old")).toBe(false);
+    expect(hydrated.filter((item) => item.kind === "tool")).toHaveLength(2);
+  });
+
+  test("hydrateTimeline keeps a deoptimized local prompt only until its persisted copy arrives", () => {
+    const old = { id: "u-old", role: "user" as const, content: "again", createdAt: "2026-01-01T00:00:00.000Z" };
+    const local = { kind: "user" as const, id: "local-user-2", text: "again", createdAt: "2026-01-01T00:00:05.000Z" };
+    const beforePersist = hydrateTimeline([local], baseSession({ messages: [old], messageCount: 1 }));
+    expect(beforePersist.some((item) => item.id === "local-user-2")).toBe(true);
+    const persisted = { id: "u-new", role: "user" as const, content: "again", createdAt: "2026-01-01T00:00:06.000Z" };
+    const afterPersist = hydrateTimeline([local], baseSession({ messages: [old, persisted], messageCount: 2 }));
+    expect(afterPersist.some((item) => item.id === "local-user-2")).toBe(false);
+  });
+
   test("ignores events that do not change the timeline", () => {
     const items = [makeUserItem("hi", "local-user-1")];
     const same = applyTimelineEvent(items, event("usage.updated", { usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } }));
@@ -983,5 +1111,175 @@ describe("subagent grouping in history", () => {
 
   test("agents without messages have no group", () => {
     expect(groupSubagentsByMessage([agent({})], []).size).toBe(0);
+  });
+});
+
+describe("run stats, plan clearing, and completion chime", () => {
+  const stats = {
+    startedAt: "2026-01-01T00:00:00.000Z",
+    finishedAt: "2026-01-01T00:00:12.400Z",
+    durationMs: 12400,
+    inputTokens: 1000,
+    outputTokens: 284,
+    totalTokens: 1284,
+    reasoningTokens: 40,
+    tokensPerSecond: 103.5,
+  };
+
+  test("formats tokens, average speed, and duration for the completion footer", () => {
+    expect(formatRunStatsLine(stats)).toBe("1.3k tokens · 103.5 tok/s · 12.4s");
+  });
+
+  test("run.completed attaches stats to the persisted assistant item", () => {
+    const session = baseSession({
+      messages: [
+        { id: "u1", role: "user", content: "go", createdAt: "2026-01-01T00:00:00.000Z" },
+        { id: "a1", role: "assistant", content: "done", createdAt: "2026-01-01T00:00:10.000Z" },
+      ],
+      messageCount: 2,
+    });
+    let items = itemsFromSession(session);
+    items = applyTimelineEvent(items, event("run.completed", { kind: "agent", status: "completed", stats, messageId: "a1" }, 2));
+    const assistant = items.find((item) => item.kind === "assistant");
+    expect(assistant?.kind === "assistant" ? assistant.runStats : undefined).toEqual(stats);
+  });
+
+  test("plan.cleared removes the plan item and adds a plan complete item", () => {
+    const plan = {
+      id: "plan-1",
+      goal: "Goal",
+      summary: "Summary",
+      tasks: [{ id: "t1", title: "Task", description: "Do", status: "done" as const }],
+      risks: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:02.000Z",
+    };
+    let items = applyTimelineEvent([], event("plan.updated", { plan: { ...plan, tasks: [{ ...plan.tasks[0], status: "in_progress" }] } }, 1));
+    expect(items.some((item) => item.kind === "plan")).toBe(true);
+    items = applyTimelineEvent(items, event("plan.cleared", { planId: plan.id, plan }, 2));
+    expect(items.some((item) => item.kind === "plan")).toBe(false);
+    const complete = items.find((item) => item.kind === "plan_complete");
+    expect(complete?.kind === "plan_complete" ? complete.plan.id : undefined).toBe("plan-1");
+  });
+
+  test("completed tasks render inline rows and the final task becomes a plan complete item", () => {
+    const completedPlan = {
+      id: "plan-2",
+      goal: "Ship feature",
+      summary: "Two tasks",
+      tasks: [
+        { id: "t1", title: "First task", description: "Do first", status: "done" as const, files: ["src/a.ts"] },
+        { id: "t2", title: "Second task", description: "Do second", status: "done" as const },
+      ],
+      risks: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:20.000Z",
+    };
+    const session = baseSession({
+      planHistory: [completedPlan],
+      messages: [
+        { id: "u1", role: "user", content: "build", createdAt: "2026-01-01T00:00:00.000Z" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "",
+          createdAt: "2026-01-01T00:00:05.000Z",
+          toolCalls: [{ id: "c1", name: "update_task", arguments: JSON.stringify({ taskId: "t1", status: "done", notes: "First verified" }) }],
+        },
+        { id: "r1", role: "tool", toolCallId: "c1", toolName: "update_task", content: 'Task t1 "First task" -> done.', createdAt: "2026-01-01T00:00:06.000Z" },
+        {
+          id: "a2",
+          role: "assistant",
+          content: "",
+          createdAt: "2026-01-01T00:00:15.000Z",
+          toolCalls: [{ id: "c2", name: "update_task", arguments: JSON.stringify({ taskId: "t2", status: "done" }) }],
+        },
+        { id: "r2", role: "tool", toolCallId: "c2", toolName: "update_task", content: 'Task t2 "Second task" -> done.', createdAt: "2026-01-01T00:00:16.000Z" },
+      ],
+    });
+    const items = itemsFromSession(session);
+    const done = items.filter((item) => item.kind === "task_done");
+    expect(done).toHaveLength(1);
+    const first = done[0];
+    expect(
+      first?.kind === "task_done"
+        ? { index: first.taskIndex, total: first.totalTasks, title: first.title, notes: first.notes, files: first.files }
+        : null,
+    ).toEqual({ index: 0, total: 2, title: "First task", notes: "First verified", files: ["src/a.ts"] });
+    const complete = items.find((item) => item.kind === "plan_complete");
+    expect(complete?.kind === "plan_complete" ? complete.plan.id : undefined).toBe("plan-2");
+    expect(items.findIndex((item) => item.kind === "task_done")).toBeLessThan(items.findIndex((item) => item.kind === "plan_complete"));
+  });
+
+  test("completion chime generates a valid WAV and uses the detached player or bell fallback", async () => {
+    const wav = buildCompletionWav();
+    expect(wav.subarray(0, 4).toString()).toBe("RIFF");
+    expect(wav.subarray(8, 12).toString()).toBe("WAVE");
+    expect(wav.subarray(36, 40).toString()).toBe("data");
+    expect(wav.length).toBeGreaterThan(1000);
+    const previousNoSound = process.env.UNCENSOREDCODE_NO_SOUND;
+    delete process.env.UNCENSOREDCODE_NO_SOUND;
+    try {
+      const calls: Array<{ command: string; args: string[] }> = [];
+      playCompletionChime({
+        platform: "win32",
+        spawnDetached: (command, args) => {
+          calls.push({ command, args });
+          return true;
+        },
+        bell: () => undefined,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.command).toBe("powershell.exe");
+      expect(calls[0]?.args.join(" ")).toContain("SoundPlayer");
+      await new Promise((resolve) => setTimeout(resolve, 380));
+      let bells = 0;
+      playCompletionChime({ platform: "win32", spawnDetached: () => false, bell: () => { bells += 1; } });
+      expect(bells).toBe(1);
+    } finally {
+      if (previousNoSound === undefined) delete process.env.UNCENSOREDCODE_NO_SOUND;
+      else process.env.UNCENSOREDCODE_NO_SOUND = previousNoSound;
+    }
+  });
+});
+
+describe("1.0.8 CLI redesign helpers", () => {
+  test("formats exact tokens, clock timestamps, and elapsed durations", () => {
+    expect(formatExactTokens(0)).toBe("0");
+    expect(formatExactTokens(999)).toBe("999");
+    expect(formatExactTokens(33215)).toBe("33,215");
+    expect(formatExactTokens(1250000)).toBe("1,250,000");
+    expect(formatElapsedMs(460)).toBe("460ms");
+    expect(formatElapsedMs(8900)).toBe("8.9s");
+    expect(formatElapsedMs(75000)).toBe("1m 15s");
+    expect(formatClockTime("not-a-date")).toBe("");
+    expect(formatClockTime("2026-06-01T15:05:00.000Z")).toMatch(/^\d{1,2}:05 (AM|PM)$/);
+  });
+
+  test("maps tool glyphs and extracts compact result hints", () => {
+    expect(toolGlyph("read")).toBe("→");
+    expect(toolGlyph("grep")).toBe("*");
+    expect(toolGlyph("glob")).toBe("*");
+    expect(toolGlyph("write")).toBe("✎");
+    expect(toolGlyph("edit")).toBe("✎");
+    expect(toolGlyph("bash")).toBe("$");
+    expect(compactToolResultHint("grep", "18 matches found", "done")).toBe("18 matches");
+    expect(compactToolResultHint("glob", "a.ts\nb.ts\nc.ts", "done")).toBe("3 matches");
+    expect(compactToolResultHint("read", "line1\nline2\nline3", "done")).toBe("3 lines");
+    expect(compactToolResultHint("write", "Wrote 42 bytes to note.txt", "done")).toBe("42B");
+    expect(compactToolResultHint("bash", "boom", "error")).toBe("failed");
+    expect(compactToolResultHint("bash", "cancelled", "cancelled")).toBe("stopped");
+  });
+
+  test("builds fixed-size GUI grain-silo mascot grids with tone and grain fill", () => {
+    const blueIdle = buildGuiMascotGrid({ mood: "idle", tick: 0, grain: 0, tone: "blue", still: true });
+    const blueFull = buildGuiMascotGrid({ mood: "idle", tick: 0, grain: 0.9, tone: "blue", still: true });
+    const amberPlan = buildGuiMascotGrid({ mood: "planning", tick: 0, grain: 0.4, tone: "amber", still: true });
+    expect(blueIdle).toHaveLength(GUI_MASCOT_HEIGHT / 2);
+    for (const row of blueIdle) expect(row).toHaveLength(GUI_MASCOT_WIDTH);
+    expect(JSON.stringify(blueIdle)).not.toBe(JSON.stringify(blueFull));
+    expect(JSON.stringify(blueIdle)).not.toBe(JSON.stringify(amberPlan));
+    expect(compactMascotBadge("idle", 0, true)).toBe("∩(••)∩");
+    expect(compactMascotBadge("success", 0, true)).toContain("^‿^");
   });
 });

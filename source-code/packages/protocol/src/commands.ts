@@ -19,7 +19,7 @@ export interface CommandCategoryInfo {
 }
 
 export const COMMAND_CATEGORIES: CommandCategoryInfo[] = [
-  { id: "providers", label: "Providers & models", description: "Connect services, pick models, tune access" },
+  { id: "providers", label: "Providers & models", description: "Connect services and pick models" },
   { id: "sessions", label: "Sessions", description: "Start, switch, and steer runs" },
   { id: "planning", label: "Modes & planning", description: "Plan, build, and run swarms" },
   { id: "agents", label: "Agents", description: "Delegate work and follow subagents" },
@@ -69,20 +69,11 @@ export const UNCENSOREDCODE_COMMANDS: UncensoredCodeCommandSpec[] = [
   {
     name: "settings",
     aliases: ["preferences"],
-    args: "[providers|models|general|permissions|appearance]",
+    args: "[providers|models|general|appearance]",
     summary: "Open UncensoredCode settings",
     category: "providers",
     takesArgs: true,
     clients: ["gui"],
-  },
-  {
-    name: "permissions",
-    aliases: ["perms", "access"],
-    args: "[ask|full]",
-    summary: "Switch session access or review what may run without asking",
-    category: "providers",
-    takesArgs: true,
-    clients: ["gui", "tui"],
   },
   {
     name: "new",
@@ -230,7 +221,7 @@ export const UNCENSOREDCODE_COMMANDS: UncensoredCodeCommandSpec[] = [
   {
     name: "reasoning",
     aliases: ["show-reasoning", "reasoning-blocks"],
-    summary: "Show or hide model reasoning blocks",
+    summary: "Expand or collapse model thinking blocks",
     category: "appearance",
     takesArgs: false,
     clients: ["gui", "tui"],
@@ -248,6 +239,15 @@ export const UNCENSOREDCODE_COMMANDS: UncensoredCodeCommandSpec[] = [
     aliases: ["palette", "appearance"],
     args: "[light|dark]",
     summary: "Switch between UncensoredTokens Light and Dark themes",
+    category: "appearance",
+    takesArgs: true,
+    clients: ["gui", "tui"],
+  },
+  {
+    name: "sound",
+    aliases: ["chime"],
+    args: "[on|off]",
+    summary: "Turn the completion sound on or off",
     category: "appearance",
     takesArgs: true,
     clients: ["gui", "tui"],

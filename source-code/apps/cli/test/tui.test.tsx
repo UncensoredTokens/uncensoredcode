@@ -13,6 +13,7 @@ import { LOADER_PERSONAS } from "../src/tui/loader.ts";
 import { startFakeCliDaemon, type FakeCliDaemon, type FakeDaemonHandlers } from "./fake-daemon.ts";
 
 process.env.UNCENSOREDCODE_REDUCED_MOTION = "1";
+process.env.UNCENSOREDCODE_NO_SOUND = "1";
 
 const originalConsoleError = console.error.bind(console);
 console.error = (...args: unknown[]) => {
@@ -150,7 +151,8 @@ describe("TUI smoke tests", () => {
   test("boots into an empty workspace, sends a message and streams the reply", async () => {
     const tui = await mountTui();
     const initial = await tui.waitForText("Things to try");
-    expect(initial).toContain("UNCENSOREDCODE");
+    expect(initial).toContain("Project overview");
+    expect(initial).toContain("UncensoredCode 1.0.8");
     expect(initial).toContain("Connected");
     expect(initial).not.toContain("Demo mode");
     expect(initial).toContain("BUILD");
@@ -160,9 +162,8 @@ describe("TUI smoke tests", () => {
     await tui.waitForText("hello uncensoredcode");
     tui.enter();
     const frame = await tui.waitForText("Hello from uncensoredcode!");
-    expect(frame).toContain("❯ you");
     expect(frame).toContain("hello uncensoredcode");
-    expect(frame).toContain("◆ uncensoredcode");
+    expect(frame).toContain("▣ Build");
     await tui.waitForText("12 in · 5 out");
     const session = [...tui.daemon.sessions.values()][0];
     expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
@@ -249,10 +250,11 @@ describe("TUI smoke tests", () => {
   test("bare slash opens every command, arrows and tab navigate, and typos are guessed", async () => {
     const tui = await mountTui(undefined, { width: 110, height: 30 });
     const initial = await tui.waitForText("Things to try");
-    const topRow = initial.split("\n").find((line) => line.includes("UNCENSOREDCODE")) ?? "";
-    expect(topRow).toContain("grain");
+    const topRow = initial.split("\n")[0] ?? "";
+    expect(topRow).toContain("# New session");
     expect(topRow).not.toContain("PLAN");
     expect(initial).toContain("BUILD");
+    expect(initial).toContain("Project overview");
 
     await tui.type("/");
     const menu = await tui.waitForText("/connect");
@@ -462,9 +464,9 @@ describe("TUI smoke tests", () => {
     await tui.waitForText("Hello from uncensoredcode!");
     await waitForIdle(tui);
     const lines = tui.frame().split("\n");
-    const row = lines.findIndex((line) => line.includes("you"));
+    const row = lines.findIndex((line, index) => index > 1 && line.includes("right click retract"));
     expect(row).toBeGreaterThan(0);
-    await tui.screen.mockMouse.click(8, row + 1, 2);
+    await tui.screen.mockMouse.click(8, row, 2);
     const menu = await tui.waitForText("Edit message");
     expect(menu).toContain("Retract message");
     expect(menu).toContain("Workspace files are not reverted");
@@ -479,7 +481,7 @@ describe("TUI smoke tests", () => {
     expect(session.messages).toEqual([]);
     // The retracted prompt returns to the composer so it can be edited and sent again.
     const restored = await tui.waitForText("back in the composer");
-    expect(restored).toContain("ASK · BUILD");
+    expect(restored).toContain("Build");
     expect(tui.frame()).toContain("right click retract");
     tui.enter();
     await tui.waitForText("Hello from uncensoredcode!");
@@ -494,9 +496,9 @@ describe("TUI smoke tests", () => {
     await tui.waitForText("Hello from uncensoredcode!");
     await waitForIdle(tui);
     const lines = tui.frame().split("\n");
-    const row = lines.findIndex((line) => line.includes("you"));
+    const row = lines.findIndex((line, index) => index > 1 && line.includes("first tui prompt"));
     expect(row).toBeGreaterThan(0);
-    await tui.screen.mockMouse.click(8, row + 1, 2);
+    await tui.screen.mockMouse.click(8, row, 2);
     await tui.waitForText("Edit message");
     tui.key("e");
     const editor = await tui.waitForText("ctrl+s to resend");
@@ -523,7 +525,7 @@ describe("TUI smoke tests", () => {
   test("manifest aliases like /? and /show-reasoning reach their canonical handlers, and /thinking sets the level", async () => {
     const tui = await mountTui();
     await tui.waitForText("Things to try");
-    expect(tui.frame()).toContain("demo/demo-small · thinking high");
+    expect(tui.frame()).toContain("thinking: high");
     await tui.type("/?");
     tui.enter();
     const helpFrame = await tui.waitForText("Help · commands & shortcuts");
@@ -535,10 +537,10 @@ describe("TUI smoke tests", () => {
     await tui.screen.renderOnce();
     await tui.type("/show-reasoning");
     tui.enter();
-    await tui.waitForText("Reasoning hidden.");
+    await tui.waitForText("Thinking blocks expanded.");
     await tui.type("/show-reasoning");
     tui.enter();
-    await tui.waitForText("Reasoning shown.");
+    await tui.waitForText("Thinking blocks collapsed.");
     await tui.type("/thinking");
     tui.enter();
     const thinkingFrame = await tui.waitForText("Thinking level: high");
@@ -546,7 +548,8 @@ describe("TUI smoke tests", () => {
     await tui.type("/thinking low");
     tui.enter();
     await tui.waitForText("Thinking level set to low.");
-    expect(tui.frame()).toContain("demo/demo-small · thinking low");
+    expect(tui.frame()).toContain("thinking: low");
+    expect(tui.frame()).toContain("thinking low");
     await tui.type("/expand");
     tui.enter();
     await tui.waitForText("Tool details expanded.");
@@ -589,8 +592,8 @@ describe("TUI smoke tests", () => {
       expect(captured).toContain("· thinking");
       expect(captured).not.toContain("is working");
       const rows = captured.split("\n");
-      const topRow = rows.find((row) => row.includes("UNCENSOREDCODE")) ?? "";
-      expect(topRow).toContain("grain");
+      const topRow = rows[0] ?? "";
+      expect(topRow).toContain("# ");
       expect(topRow).not.toContain(matchedLine);
       expect(rows.findIndex((row) => row.includes(matchedLine))).toBeGreaterThan(1);
       if (matchedId) seen.push(matchedId);
@@ -648,9 +651,9 @@ describe("TUI smoke tests", () => {
     const allowed = await tui.waitForText("decision allow_once");
     expect(allowed).toContain("Allowed once");
     expect(tui.daemon.approvals).toEqual([{ id: "appr-1", decision: "allow_once" }]);
-    expect(allowed).toContain("12 tests passed");
+    expect(allowed).toContain("$ Bash bun test");
 
-    await tui.waitForText("12 tests passed");
+    await tui.waitForText("▣ Build");
     await waitForIdle(tui);
     await tui.type("run them again");
     tui.enter();
@@ -671,135 +674,138 @@ describe("TUI smoke tests", () => {
     expect(tui.daemon.approvals.map((entry) => entry.decision)).toEqual(["allow_once", "deny", "allow_session"]);
   });
 
-  test("/permissions opens the access popup, switches to Full Access, and revokes session grants", async () => {
+  test("access controls are removed and /sound updates the shared preference", async () => {
+    const tui = await mountTui(undefined, { width: 112, height: 34 });
+    await tui.waitForText("Things to try");
+    await tui.type("/?");
+    tui.enter();
+    const helpFrame = await tui.waitForText("Help · commands & shortcuts");
+    expect(helpFrame).not.toContain("/permissions");
+    expect(helpFrame).not.toContain("full access");
+    tui.key("escape");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await tui.screen.renderOnce();
+    expect(tui.frame()).not.toContain("FULL ACCESS");
+    expect(tui.frame()).not.toContain("ASK ·");
+    await tui.type("/sound off");
+    tui.enter();
+    const offFrame = await tui.waitForText("Completion sound off.");
+    expect(offFrame).not.toContain("FULL ACCESS");
+    expect(tui.daemon.requests.some((request) => request.method === "PATCH" && (request.body as { completionSound?: boolean } | undefined)?.completionSound === false)).toBe(true);
+    await tui.type("/sound on");
+    tui.enter();
+    await tui.waitForText("Completion sound on.");
+    expect(tui.daemon.requests.some((request) => request.method === "PATCH" && (request.body as { completionSound?: boolean } | undefined)?.completionSound === true)).toBe(true);
+  });
+
+  test("legacy all-done plans are not shown and Plan mode still sends on the old session", async () => {
+    let sessionId = "";
     const tui = await mountTui(undefined, {
-      width: 112,
+      width: 110,
       height: 34,
-      prepare: async (_daemon, client, cwd) => {
-        const session = await client.createSession({ workspace: cwd });
-        await client.updateSession(session.id, { approvedTools: ["bash"], outsideDirectories: ["C:\\Users\\me\\Projects\\Silo"] });
+      prepare: async (daemon, client, cwd) => {
+        const session = await client.createSession({ workspace: cwd, mode: "plan" });
+        sessionId = session.id;
+        const stored = daemon.sessions.get(session.id);
+        if (stored) {
+          stored.plan = {
+            id: "plan-old-done",
+            goal: "Old finished plan marker",
+            summary: "Everything was already finished",
+            tasks: [{ id: "t1", title: "Finished task", description: "Done", status: "done" }],
+            risks: [],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+        }
         return session.id;
       },
     });
-    await tui.waitForText("Things to try");
-    await tui.type("/permissions");
+    await tui.waitForText("demo/demo-small");
+    await tui.screen.renderOnce();
+    expect(tui.frame()).not.toContain("CURRENT PLAN");
+    expect(tui.frame()).not.toContain("Old finished plan marker");
+    await tui.type("/plan");
     tui.enter();
-    const modal = await tui.waitForText("ALLOWED FOR THIS SESSION (1)");
-    expect(modal).toContain("Access");
-    expect(modal).toContain("Ask");
-    expect(modal).toContain("Full Access");
-    expect(modal).toContain("bash");
-    expect(modal).toContain("OUTSIDE FOLDERS (1)");
-    expect(modal).toContain("Projects\\Silo");
-
-    // Rows: Ask, Full Access, bash. Move to Full Access and switch.
-    tui.key("down");
-    await tui.screen.renderOnce();
+    await tui.waitForText("Plan mode on");
+    await tui.type("plan something new");
     tui.enter();
-    const session = [...tui.daemon.sessions.values()][0];
-    const switchDeadline = Date.now() + 3000;
-    while (Date.now() < switchDeadline && session.access !== "full") {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(session.access).toBe("full");
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await tui.screen.renderOnce();
-    expect(tui.daemon.requests.some((request) => request.method === "PATCH" && (request.body as { access?: string } | undefined)?.access === "full")).toBe(true);
-
-    // Move down to the bash grant and revoke it.
-    tui.key("down");
-    await tui.screen.renderOnce();
-    tui.enter();
-    const revokeDeadline = Date.now() + 3000;
-    while (Date.now() < revokeDeadline && session.approvedTools.length > 0) {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(session.approvedTools).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await tui.screen.renderOnce();
-    expect(tui.frame()).toContain("ALLOWED FOR THIS SESSION (0)");
-
-    // The cursor now sits on the outside-folder row; Enter revokes it.
-    tui.enter();
-    const folderDeadline = Date.now() + 3000;
-    while (Date.now() < folderDeadline && session.outsideDirectories.length > 0) {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(session.outsideDirectories).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    await tui.screen.renderOnce();
-    expect(tui.frame()).toContain("OUTSIDE FOLDERS (0)");
-    expect(
-      tui.daemon.requests.some((request) => request.method === "PATCH" && Array.isArray((request.body as { outsideDirectories?: unknown } | undefined)?.outsideDirectories)),
-    ).toBe(true);
-
-    tui.key("escape");
-    const closedDeadline = Date.now() + 2000;
-    while (Date.now() < closedDeadline && tui.frame().includes("ALLOWED FOR THIS SESSION")) {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(tui.frame()).not.toContain("ALLOWED FOR THIS SESSION");
-    expect(tui.frame()).toContain("FULL ACCESS");
+    await tui.waitForText("Hello from uncensoredcode!");
+    await waitForIdle(tui);
+    expect(tui.frame()).not.toContain("CURRENT PLAN");
+    const sent = tui.daemon.requests.find((request) => request.method === "POST" && request.path.endsWith("/messages"));
+    expect((sent?.body as { mode?: string } | undefined)?.mode).toBe("plan");
+    expect(sessionId.length).toBeGreaterThan(0);
   });
 
-  test("F on an approval turns on Full Access and approves the pending request", async () => {
+  test("thinking is collapsed by default, expands on click, and toggles with /reasoning", async () => {
     const handlers: FakeDaemonHandlers = {
       onMessage: async (ctx) => {
-        const decision = await ctx.requestApproval({
-          id: "appr-full",
-          toolCallId: "call-full",
-          toolName: "bash",
-          arguments: '{"command":"bun run build"}',
-          summary: "Build the project",
-        });
+        await ctx.deltas("msg-think", ["Final answer.\n"], 0, ["Private reasoning detail."]);
         ctx.emit({
           type: "message.completed",
-          message: ctx.assistantMessage("msg-full", `decision ${decision}\n`),
+          message: ctx.assistantMessage("msg-think", "Final answer.\n", { reasoning: "Private reasoning detail." }),
         });
       },
     };
-    const tui = await mountTui(handlers);
+    const tui = await mountTui(handlers, { width: 112, height: 34 });
     await tui.waitForText("Things to try");
-    await tui.type("build the project");
+    await tui.type("think first");
     tui.enter();
-    const approvalFrame = await tui.waitForText("APPROVAL NEEDED");
-    expect(approvalFrame).toContain("[F]");
-    expect(approvalFrame).toContain("full access");
-    tui.key("f");
-    const finished = await tui.waitForText("decision allow_once");
-    expect(finished).not.toContain("APPROVAL NEEDED");
+    await tui.waitForText("Final answer.");
     await waitForIdle(tui);
-    const session = [...tui.daemon.sessions.values()][0];
-    expect(session.access).toBe("full");
-    expect(tui.daemon.approvals.map((entry) => entry.decision)).toEqual(["allow_once"]);
     await tui.screen.renderOnce();
-    expect(tui.frame()).toContain("FULL ACCESS");
+    const collapsed = tui.frame();
+    expect(collapsed).toContain("+ Thought · demo small");
+    expect(collapsed).not.toContain("Private reasoning detail.");
+    const row = collapsed.split("\n").findIndex((line) => line.includes("+ Thought · demo small"));
+    expect(row).toBeGreaterThan(0);
+    await tui.screen.mockMouse.click(10, row, 0);
+    await tui.waitForText("Private reasoning detail.");
+    await tui.type("/reasoning");
+    tui.enter();
+    await tui.waitForText("Thinking blocks expanded.");
+    await tui.type("/reasoning");
+    tui.enter();
+    await tui.waitForText("Thinking blocks collapsed.");
+    await tui.screen.renderOnce();
+    expect(tui.frame()).not.toContain("Private reasoning detail.");
+    await tui.type("/reasoning");
+    tui.enter();
+    await tui.waitForText("Thinking blocks expanded.");
+    await tui.waitForText("Private reasoning detail.");
   });
 
-  test("/permissions ask|full switches session access directly", async () => {
-    const tui = await mountTui();
+  test("run completion stats render under the final TUI response", async () => {
+    const handlers: FakeDaemonHandlers = {
+      onMessage: async (ctx) => {
+        await ctx.deltas("msg-stats", ["Measured answer.\n"], 0);
+        const message = ctx.assistantMessage("msg-stats", "Measured answer.\n");
+        ctx.emit({ type: "message.completed", message });
+        ctx.emit({
+          type: "run.completed",
+          kind: "agent",
+          status: "completed",
+          messageId: "msg-stats",
+          stats: {
+            startedAt: new Date(Date.now() - 12400).toISOString(),
+            finishedAt: new Date().toISOString(),
+            durationMs: 12400,
+            inputTokens: 1000,
+            outputTokens: 284,
+            totalTokens: 1284,
+            reasoningTokens: 40,
+            tokensPerSecond: 103.5,
+          },
+        });
+      },
+    };
+    const tui = await mountTui(handlers, { width: 112, height: 34 });
     await tui.waitForText("Things to try");
-    const session = [...tui.daemon.sessions.values()][0];
-    await tui.type("/permissions full");
+    await tui.type("measure this");
     tui.enter();
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && session.access !== "full") {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(session.access).toBe("full");
-    await tui.type("/permissions ask");
-    tui.enter();
-    const backDeadline = Date.now() + 3000;
-    while (Date.now() < backDeadline && session.access !== "ask") {
-      await tui.screen.renderOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(session.access).toBe("ask");
+    const frame = await tui.waitForText("1.3k tokens · 103.5 tok/s · 12.4s");
+    expect(frame).toContain("Measured answer.");
   });
 
   test("a finished subagent is not pinned in the terminal strip and stays in agent history", async () => {
@@ -855,10 +861,11 @@ describe("TUI smoke tests", () => {
     await tui.waitForText("Things to try");
     await tui.type("probe the silo directory");
     tui.enter();
-    const frame = await tui.waitForText("5% 1.5k/32.8k");
+    const frame = await tui.waitForText("5% used");
+    expect(frame).toContain("1,500 tokens");
     expect(frame).not.toContain("100%");
-    // Lifetime session usage still shows separately on the right.
-    expect(frame).toContain("41.0k tok");
+    // Lifetime session usage still shows separately in the Context panel.
+    expect(frame).toContain("41.0k total");
   });
 
   test("outside-folder approval names the folder and grants it for the session", async () => {
@@ -940,7 +947,7 @@ describe("TUI smoke tests", () => {
     tui.enter();
     const planFrame = await tui.waitForText("Ship the widget");
     expect(planFrame).toContain("Ship the widget");
-    expect(planFrame).toContain("in progress");
+    expect(planFrame).toContain("0/2");
     expect(planFrame).not.toContain("awaiting approval");
     expect(planFrame).toContain("Design the widget");
     expect(planFrame).not.toContain("ctrl+a");
@@ -951,7 +958,7 @@ describe("TUI smoke tests", () => {
     while (Date.now() < deadline) {
       await tui.screen.renderOnce();
       const text = tui.frame();
-      if (text.includes("in progress") && !text.includes("running")) {
+      if (text.includes("0/2") && !text.includes("running")) {
         idle = true;
         break;
       }
@@ -1044,7 +1051,12 @@ describe("TUI smoke tests", () => {
     expect(modelsFrame).toContain("2 found");
     tui.enter();
     const connected = await tui.waitForText("Connected UncensoredTokens");
-    expect(connected).toContain("this session now uses uncensoredtokens-1-small");
+    const mainColumnText = connected
+      .split("\n")
+      .map((line) => line.split("│").slice(0, -1).join(" "))
+      .join(" ")
+      .replace(/\s+/g, " ");
+    expect(mainColumnText).toContain("this session now uses uncensoredtokens-1-small");
     const createRequest = tui.daemon.requests.find((request) => request.method === "POST" && request.path === "/v1/providers");
     expect(createRequest?.body).toMatchObject({
       preset: "uncensoredtokens",
@@ -1266,7 +1278,7 @@ describe("TUI smoke tests", () => {
     await tui.type("slow task");
     tui.enter();
     await tui.waitForText("working on it…");
-    expect(tui.frame()).toContain("esc cancel run");
+    expect(tui.frame()).toContain("esc interrupt");
     tui.key("escape");
     await tui.waitForText("Cancelling the current run");
     await waitForIdle(tui);
@@ -1389,8 +1401,8 @@ describe("TUI smoke tests", () => {
     await tui.screen.renderOnce();
     const scrolledUp = tui.frame();
     expect(scrolledUp).not.toContain("stream-line-44");
-    expect(scrolledUp).toContain("stream-line-27");
     expect(scrolledUp).not.toContain("stream-line-01 ");
+    expect(scrolledUp).toMatch(/stream-line-(1[5-9]|2[0-9]|3[0-5])/);
 
     tui.screen.mockInput.pressKey("\u001b[6~");
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -1460,10 +1472,65 @@ describe("TUI smoke tests", () => {
       },
     );
     const frame = await tui.waitForText("history-answer-14");
-    expect(frame).toContain("UNCENSOREDCODE · Old chat");
+    expect(frame).toContain("# Old chat");
     expect(frame).toContain("history-question-14");
     expect(frame).not.toContain("history-question-1 ");
     expect(tui.daemon.sessions.size).toBe(1);
+  });
+
+  test("sidebar toggles with ctrl+b and hides automatically on narrow terminals", async () => {
+    const wide = await mountTui(undefined, { width: 112, height: 32 });
+    const initial = await wide.waitForText("Project overview");
+    expect(initial).toContain("Context");
+    expect(initial).toContain("UncensoredCode 1.0.8");
+    expect(initial).toContain("ctrl+b hide panel");
+
+    wide.key("b", { ctrl: true });
+    await wide.waitForText("ctrl+b overview");
+    expect(wide.frame()).not.toContain("Project overview");
+
+    wide.key("b", { ctrl: true });
+    await wide.waitForText("Project overview");
+    expect(wide.frame()).toContain("ctrl+b hide panel");
+
+    const narrow = await mountTui(undefined, { width: 80, height: 28 });
+    const narrowFrame = await narrow.waitForText("Things to try");
+    expect(narrowFrame).not.toContain("Project overview");
+    expect(narrowFrame).toContain("∩(••)∩");
+    expect(narrowFrame).toContain("0%");
+  });
+
+  test("tool rows stack cleanly on single lines without duplicating the tool name", async () => {
+    const tui = await mountTui(undefined, {
+      width: 112,
+      height: 32,
+      prepare: async (daemon, client, cwd) => {
+        const session = await client.createSession({ workspace: cwd });
+        const record = daemon.sessions.get(session.id);
+        if (!record) throw new Error("missing fake session");
+        record.messages.push(
+          { id: "u-tools", role: "user", content: "find button", createdAt: "2026-01-01T15:16:00.000Z" },
+          {
+            id: "a-tools",
+            role: "assistant",
+            content: "Searching now.",
+            toolCalls: [
+              { id: "c-grep", name: "grep", arguments: '{"pattern":"Home"}' },
+              { id: "c-read", name: "read", arguments: '{"path":"README.md"}' },
+            ],
+            createdAt: "2026-01-01T15:16:01.000Z",
+          },
+          { id: "t-grep", role: "tool", content: "18 matches found", toolCallId: "c-grep", toolName: "grep", createdAt: "2026-01-01T15:16:02.000Z" },
+          { id: "t-read", role: "tool", content: "line1\nline2\nline3", toolCallId: "c-read", toolName: "read", createdAt: "2026-01-01T15:16:03.000Z" },
+        );
+        record.messageCount = record.messages.length;
+        return session.id;
+      },
+    });
+    const frame = await tui.waitForText("Searching now.");
+    expect(frame).toContain("* Grep Home (18 matches)");
+    expect(frame).toContain("→ Read README.md (3 lines)");
+    expect(frame).not.toContain("Read Read");
   });
 
   test("/sessions modal lists sessions and switches with enter", async () => {

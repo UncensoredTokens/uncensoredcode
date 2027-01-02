@@ -1,6 +1,6 @@
 [package]
 name = "uncensoredcode-desktop"
-version = "1.0.7"
+version = "1.0.8"
 description = "Desktop shell for the UncensoredCode coding agent."
 authors = ["UncensoredTokens.com"]
 edition = "2021"

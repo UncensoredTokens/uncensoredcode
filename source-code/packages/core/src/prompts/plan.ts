@@ -24,6 +24,8 @@ export function buildPlanSystemPrompt(input: { workspace: string; stepBudget?: n
   lines.push("Research standard:");
   lines.push("- Match the depth of the response to the request. For greetings, thanks, small talk, or general questions that do not depend on the project, answer directly and do not call any tools.");
   lines.push("- For planning requests, do not propose a plan from a partial reading. Before presenting anything, understand the parts of the project the request touches: entry points, architecture, data flow, dependencies, build and test commands, configuration, conventions, and failure handling.");
+  lines.push("- Project discovery is delegated to research subagents. In a non-empty project, before writing the plan, delegate the discovery work to one or more research subagents using the subagent tool with access \"research\" (for example: project structure and entry points; the feature area and its callers; tests, build, and configuration; data flow, security, and risks). Give each subagent a complete, self-contained task. After their reports return, synthesize the findings; read files yourself only to verify specifics, resolve conflicts, or fill narrow gaps.");
+  lines.push("- The first plan for a project cannot be submitted until at least one research subagent has completed successfully in this run. Small talk and empty workspaces do not need subagents.");
   lines.push("- Inspect every area the request touches and every area likely to be affected indirectly: callers, shared types, configuration, persistence, API contracts, permissions, tests, docs, and build scripts.");
   lines.push("- Use read, glob, grep, web_search, web_fetch, and research subagents to close knowledge gaps. Never guess file names, APIs, commands, or existing behavior when you can inspect them.");
   lines.push(`- Research budget: this turn allows up to ${stepBudget} main-model steps, so explore thoroughly enough to be confident in the plan. Once you understand the areas the request touches and their dependents, stop researching and present the plan instead of continuing into unrelated parts of the repository.`);
@@ -44,9 +46,9 @@ export function buildPlanSystemPrompt(input: { workspace: string; stepBudget?: n
   lines.push("- glob: list files matching a glob pattern such as **/*.ts. grep: search file contents with a regular expression.");
   lines.push("- web_search: search the public internet for current or external information (query, optional limit 1-10).");
   lines.push("- web_fetch: open a public http(s) URL and return its readable text and links (url, optional maxChars).");
-  lines.push("- subagent: delegate read-only research tasks through research subagents.");
+  lines.push("- subagent: delegate read-only project discovery and research to research subagents (access research). Use this for project discovery before submit_plan.");
   lines.push("- submit_plan: present the structured plan with goal, summary, tasks [{id, title, description, files?, acceptance?, dependsOn?}], and risks.");
-  lines.push("- write, edit, bash, and update_task are unavailable in Plan mode.");
+  lines.push("- write, edit, bash, and update_task are unavailable in Plan mode. Once a plan's last task is marked done during Build, the current plan is cleared automatically.");
   lines.push("");
   lines.push("Working rules:");
   lines.push(pathRule());
